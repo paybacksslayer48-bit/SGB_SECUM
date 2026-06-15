@@ -668,7 +668,7 @@ export default function App() {
             }`}>
               <div 
                 className="absolute inset-0 bg-cover bg-center opacity-85 grayscale contrast-[130%] transition-transform duration-1000 group-hover:scale-105"
-                style={{ backgroundImage: "url('/src/assets/images/gothic_altar_painting_1781552018473.jpg')" }}
+                style={{ backgroundImage: "url('/src/assets/images/sacred_altar_fresco.jpg')" }}
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-black/20" />
               <div className="absolute bottom-2 left-2 right-2 text-center text-[9px] text-white font-gothic tracking-widest bg-black/90 py-1.5 border border-zinc-800">
@@ -682,7 +682,7 @@ export default function App() {
             <div className="relative w-full aspect-[4/3] border border-zinc-850 bg-neutral-950 group overflow-hidden">
               <div 
                 className="absolute inset-0 bg-cover bg-center opacity-85 grayscale contrast-[135%] brightness-[50%]"
-                style={{ backgroundImage: "url('/src/assets/images/gothic_carving_detail_1781552034825.jpg')" }}
+                style={{ backgroundImage: "url('/src/assets/images/cathedral_relief_carving.jpg')" }}
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-black" />
             </div>
@@ -701,7 +701,7 @@ export default function App() {
           <div 
             className="absolute inset-0 bg-cover bg-center opacity-[0.14] pointer-events-none select-none contrast-[125%] brightness-[45%] mix-blend-lighten"
             style={{ 
-              backgroundImage: "url('/src/assets/images/gothic_vampire_fresco_1781371444695.jpg')", 
+              backgroundImage: "url('/src/assets/images/nocturnal_vampire_mural.jpg')", 
               backgroundPosition: 'center 20vh',
               backgroundSize: '100% auto', 
               backgroundRepeat: 'no-repeat' 
@@ -724,16 +724,16 @@ export default function App() {
                 }`} id="home-hero">
                   <div 
                     className="absolute inset-0 bg-cover bg-center opacity-85 contrast-[135%] grayscale-[15%] brightness-[35%] transition-all duration-[2000ms] group-hover:scale-105"
-                    style={{ backgroundImage: "url('/src/assets/images/gothic_vampire_fresco_1781371444695.jpg')" }}
+                    style={{ backgroundImage: "url('/src/assets/images/nocturnal_vampire_mural.jpg')" }}
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#020202] via-[#020202]/30 to-[#020202] pointer-events-none" />
                   
                   {/* Collage overlays: semi-visible gothic detail backgrounds instead of product models */}
                   <div className="absolute right-6 top-10 w-28 h-40 border border-white/10 opacity-30 select-none pointer-events-none hidden md:block">
-                    <div className="w-full h-full bg-cover bg-center grayscale opacity-80" style={{ backgroundImage: "url('/src/assets/images/gothic_altar_painting_1781552018473.jpg')" }} />
+                    <div className="w-full h-full bg-cover bg-center grayscale opacity-80" style={{ backgroundImage: "url('/src/assets/images/sacred_altar_fresco.jpg')" }} />
                   </div>
                   <div className="absolute left-6 bottom-10 w-28 h-40 border border-white/10 opacity-30 select-none pointer-events-none hidden md:block">
-                    <div className="w-full h-full bg-cover bg-center grayscale opacity-80" style={{ backgroundImage: "url('/src/assets/images/gothic_carving_detail_1781552034825.jpg')" }} />
+                    <div className="w-full h-full bg-cover bg-center grayscale opacity-80" style={{ backgroundImage: "url('/src/assets/images/cathedral_relief_carving.jpg')" }} />
                   </div>
 
                   {/* High contrast centered plaque */}
@@ -796,7 +796,7 @@ export default function App() {
                     >
                       <div 
                         className="absolute inset-0 bg-cover bg-center opacity-85 group-hover:scale-[1.03] transition-all duration-1000 pointer-events-none" 
-                        style={{ backgroundImage: "url('/goods/photo_4_2026-06-14_22-08-07.jpg')" }} 
+                        style={{ backgroundImage: "url('/goods/monolith_sneakers.jpg')" }} 
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent pointer-events-none" />
                       
@@ -820,7 +820,7 @@ export default function App() {
                     >
                       <div 
                         className="absolute inset-0 bg-cover bg-center opacity-85 group-hover:scale-[1.03] transition-all duration-1000 pointer-events-none" 
-                        style={{ backgroundImage: "url('/goods/photo_2_2026-06-14_22-08-07.jpg')" }} 
+                        style={{ backgroundImage: "url('/goods/skeletal_sweater.jpg')" }} 
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent pointer-events-none" />
                       
@@ -844,7 +844,7 @@ export default function App() {
                     >
                       <div 
                         className="absolute inset-0 bg-cover bg-center opacity-85 group-hover:scale-[1.03] transition-all duration-1000 pointer-events-none" 
-                        style={{ backgroundImage: "url('/goods/photo_20_2026-06-14_22-08-07.jpg')" }} 
+                        style={{ backgroundImage: "url('/goods/gothic_shacket.jpg')" }} 
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent pointer-events-none" />
                       
@@ -870,7 +870,7 @@ export default function App() {
                       theme === 'light' ? 'border-stone-300 hover:border-black' : 'border-zinc-900 hover:border-zinc-450'
                     }`}
                   >
-                    <div className="absolute inset-0 bg-cover bg-center opacity-55 grayscale group-hover:opacity-75 group-hover:scale-102 transition-all duration-1000 pointer-events-none" style={{ backgroundImage: "url('/src/assets/images/gothic_vampire_fresco_1781371444695.jpg')" }} />
+                    <div className="absolute inset-0 bg-cover bg-center opacity-55 grayscale group-hover:opacity-75 group-hover:scale-102 transition-all duration-1000 pointer-events-none" style={{ backgroundImage: "url('/src/assets/images/nocturnal_vampire_mural.jpg')" }} />
                     <div className="absolute inset-0 bg-black/60 pointer-events-none" />
                     
                     <div className="z-10 text-center max-w-xl bg-black/90 p-4 border border-zinc-800 transition-all duration-550 relative">

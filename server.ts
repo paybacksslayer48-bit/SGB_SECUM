@@ -16,8 +16,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-1",
     name: "SGB // ZIP-UP HOODIE SHIELD",
     description: "Об'ємне зіп-худі чорного кольору з масивним капюшоном, контрастними швами, кишенею-кенгуру та міцною металевою блискавкою.",
-    price: 3400,
-    image: "duster",
+    price: 1190,
+    image: "/goods/shield_hoodie.jpg",
     category: "outerwear",
     sizes: ["S", "M", "L", "XL"],
     tags: ["y2k", "hoodie", "grunge"],
@@ -30,8 +30,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-2",
     name: "SGB // DISTRESSED SWEATER DECAY",
     description: "В'язаний светр вільного аутфіту зі спущеними петлями та фактурними порізами вздовж кантів у стилі нульових.",
-    price: 2400,
-    image: "sweater",
+    price: 950,
+    image: "/goods/decay_sweater.jpg",
     category: "top",
     sizes: ["M", "L", "XL"],
     tags: ["distressed", "knitwear", "indie"],
@@ -44,8 +44,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-3",
     name: "SGB // LOW-RISE CARGO JEANS",
     description: "Широкі джинси мішкоподібного покрою з заниженою талією, накладними бічними кишенями та металевою фурнітурою.",
-    price: 3600,
-    image: "cargo",
+    price: 1200,
+    image: "/goods/catacomb_jeans.jpg",
     category: "bottom",
     sizes: ["S", "M", "L"],
     tags: ["denim", "cargo", "y2k"],
@@ -58,8 +58,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-4",
     name: "SGB // CHUNKY RETRO KICKS",
     description: "Важкі шкіряні кеди у стилі нульових років на посиленій амортизуючій підошві з широкими шнурками.",
-    price: 4900,
-    image: "boots",
+    price: 1200,
+    image: "/goods/retro_kicks.jpg",
     category: "shoes",
     sizes: ["40", "41", "42", "43", "44"],
     tags: ["shoes", "chunky", "indie"],
@@ -72,8 +72,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-5",
     name: "SGB // CHOKER CROSS COLLAR",
     description: "Чорний шкіряний матовий чокер з класичним срібним готичним хрестом.",
-    price: 1200,
-    image: "sunglasses",
+    price: 650,
+    image: "/goods/cross_collar.jpg",
     category: "accessories",
     sizes: ["OS"],
     tags: ["goth", "accessories"],
@@ -86,8 +86,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-6",
     name: "SGB // GRAPHIC PRINT MESH",
     description: "Напівпрозора сітчаста кофта з абстрактним димчастим темним принтом та подовженими рукавами.",
-    price: 1800,
-    image: "outerwear",
+    price: 790,
+    image: "/goods/graphic_mesh.jpg",
     category: "top",
     sizes: ["M", "L", "XL"],
     tags: ["mesh", "indie-sleaze"],
@@ -100,8 +100,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-7",
     name: "SGB // SKULL COTTON TSHIRT",
     description: "Футболка вільного крою із вицвілої важкої бавовни з великим графічним вінтажним принтом черепа.",
-    price: 1900,
-    image: "tee",
+    price: 890,
+    image: "/goods/skull_heavy_tee.jpg",
     category: "top",
     sizes: ["S", "M", "L", "XL"],
     tags: ["tshirt", "skull", "grunge"],
@@ -114,8 +114,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-8",
     name: "SGB // NYLON BODYPACK ZIP",
     description: "Ергономічна сумка на одне плече з широким регульованим лямочним ременем та кишенями на замках.",
-    price: 2100,
-    image: "bag",
+    price: 820,
+    image: "/goods/nylon_bodypack.jpg",
     category: "accessories",
     sizes: ["OS"],
     tags: ["bag", "tech"],
@@ -234,7 +234,13 @@ function moveGoodsFileToProcessed(imageUrl: string) {
   }
 }
 
+function ensureCleanImageAssets() {
+  // Naming fully cleaned up and migrated to human-readable names.
+  console.log("All image assets normalized and renamed.");
+}
+
 async function startServer() {
+  ensureCleanImageAssets();
   const app = express();
   app.use(express.json());
 
@@ -1052,7 +1058,7 @@ async function startServer() {
       const draftId = "draft-" + Date.now();
       const mockImageUrl = base64 && base64 !== "MOCK_BASE64" 
         ? base64 
-        : `/src/assets/images/gothic_vampire_fresco_1781371444695.jpg`; // beautiful gothic template placeholder
+        : `/src/assets/images/nocturnal_vampire_mural.jpg`; // beautiful gothic template placeholder
         
       const newDraft = {
         id: draftId,

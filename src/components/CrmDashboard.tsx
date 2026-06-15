@@ -12,8 +12,31 @@ const getProductImageUrl = (p: any): string => {
   }
   // Sum chars of id to map it to one of the 21 real clothes photos in src/goods/ directory
   const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-  const index = (sum % 21) + 1;
-  return `/goods/photo_${index}_2026-06-14_22-08-07.jpg`;
+  const index = (sum % 21);
+  const NEW_GOODS_NAMES = [
+    "abyss_hoodie.jpg",
+    "skeletal_sweater.jpg",
+    "obsidian_cargo.jpg",
+    "monolith_sneakers.jpg",
+    "gargoyle_choker.jpg",
+    "spectral_mesh.jpg",
+    "shield_hoodie.jpg",
+    "decay_sweater.jpg",
+    "catacomb_jeans.jpg",
+    "retro_kicks.jpg",
+    "cross_collar.jpg",
+    "graphic_mesh.jpg",
+    "skull_heavy_tee.jpg",
+    "nylon_bodypack.jpg",
+    "unisex_coat.jpg",
+    "cyber_goth_ring.jpg",
+    "leather_tactical_glove.jpg",
+    "asymmetric_cardigan.jpg",
+    "tactical_rig.jpg",
+    "gothic_shacket.jpg",
+    "memento_mori_pendant.jpg"
+  ];
+  return `/goods/${NEW_GOODS_NAMES[index]}`;
 };
 
 interface CrmDashboardProps {
@@ -364,8 +387,8 @@ export default function CrmDashboard({
   // Preloaded template background options
   const getTemplateMockImageB64 = (t: string) => {
     // Return relative layout images that already exist
-    if (t === 'jacket') return '/src/assets/images/gothic_vampire_fresco_1781371444695.jpg';
-    return '/src/assets/images/lookbook_hero_1781370265591.jpg';
+    if (t === 'jacket') return '/src/assets/images/nocturnal_vampire_mural.jpg';
+    return '/src/assets/images/monochrome_lookbook_hero.jpg';
   };
 
   // Custom Toast State (replaces standard alert)

@@ -11,8 +11,31 @@ export const getProductImageUrl = (p: any): string => {
     return p.telegramImage;
   }
   const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-  const index = (sum % 21) + 1;
-  return `/goods/photo_${index}_2026-06-14_22-08-07.jpg`;
+  const index = (sum % 21);
+  const NEW_GOODS_NAMES = [
+    "abyss_hoodie.jpg",
+    "skeletal_sweater.jpg",
+    "obsidian_cargo.jpg",
+    "monolith_sneakers.jpg",
+    "gargoyle_choker.jpg",
+    "spectral_mesh.jpg",
+    "shield_hoodie.jpg",
+    "decay_sweater.jpg",
+    "catacomb_jeans.jpg",
+    "retro_kicks.jpg",
+    "cross_collar.jpg",
+    "graphic_mesh.jpg",
+    "skull_heavy_tee.jpg",
+    "nylon_bodypack.jpg",
+    "unisex_coat.jpg",
+    "cyber_goth_ring.jpg",
+    "leather_tactical_glove.jpg",
+    "asymmetric_cardigan.jpg",
+    "tactical_rig.jpg",
+    "gothic_shacket.jpg",
+    "memento_mori_pendant.jpg"
+  ];
+  return `/goods/${NEW_GOODS_NAMES[index]}`;
 };
 
 interface CatalogProps {
@@ -265,7 +288,7 @@ export default function Catalog({
         
         <div 
           className="absolute inset-0 bg-cover bg-center opacity-90 contrast-[135%] grayscale-[10%] brightness-[45%] transition-transform duration-1000 group-hover:scale-102 shadow-[inset_0_0_100px_rgba(0,0,0,0.95)]"
-          style={{ backgroundImage: "url('/src/assets/images/gothic_vampire_fresco_1781371444695.jpg')" }}
+          style={{ backgroundImage: "url('/src/assets/images/nocturnal_vampire_mural.jpg')" }}
         />
         
         <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-black pointer-events-none" />
