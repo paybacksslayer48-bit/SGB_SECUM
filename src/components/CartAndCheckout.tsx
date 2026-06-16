@@ -37,8 +37,12 @@ export default function CartAndCheckout({
   const [shippingCost, setShippingCost] = useState(85);
   const [deliveryDays, setDeliveryDays] = useState(1);
   const [loading, setLoading] = useState(false);
+  
+  // Custom manual shipping fallbacks & validation message state
+  const [manualBranchText, setManualBranchText] = useState('');
+  const [validationErrorMessage, setValidationErrorMessage] = useState('');
 
-  const cartTotal = cartItems.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+  const cartTotal = cartItems.reduce((sum, item) => sum + Math.round(item.product.price * 0.8) * item.quantity, 0);
 
   // Search cities
   useEffect(() => {
@@ -106,8 +110,13 @@ export default function CartAndCheckout({
 
   const handleCheckoutSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!fullName || !phone || !email || (!selectedCity && deliveryMethod !== 'self_pickup')) {
-      alert('Будь ласка, заповніть усі необхідні поля доставки');
+    setValidationErrorMessage('');
+
+    const finalCity = selectedCity ? selectedCity.name : citySearch;
+    const finalBranch = selectedBranch ? selectedBranch.name : (manualBranchText || 'Відділення №1');
+
+    if (!fullName || !phone || !email || (!finalCity && deliveryMethod !== 'self_pickup')) {
+      setValidationErrorMessage('Будь ласка, заповніть усі необхідні поля доставки (Ім\'я, Телефон, Електронну пошту та Населений пункт)');
       return;
     }
 
@@ -115,11 +124,11 @@ export default function CartAndCheckout({
       fullName,
       phone,
       email,
-      city: selectedCity ? selectedCity.name : 'Самовивіз',
+      city: deliveryMethod === 'self_pickup' ? 'Самовивіз' : finalCity,
       deliveryMethod,
       addressDetails: deliveryMethod === 'self_pickup'
         ? 'Анонімний шоурум у центрі'
-        : selectedBranch ? selectedBranch.name : 'Пошта',
+        : finalBranch,
       paymentMethod
     };
 
@@ -158,9 +167,12 @@ export default function CartAndCheckout({
                     <div className="space-y-1">
                       <span className="text-[8px] text-zinc-500 block uppercase tracking-widest">{item.product.category}</span>
                       <h4 className="text-white font-bold tracking-wider">{item.product.name}</h4>
-                      <div className="flex gap-4 text-[10px] text-zinc-400">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-zinc-400">
                         <span>РАЗМІР: <span className="text-white font-bold">{item.selectedSize}</span></span>
-                        <span>{item.product.price} UAH / од.</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="line-through text-zinc-600">{item.product.price} UAH</span>
+                          <span className="text-white font-bold">{Math.round(item.product.price * 0.8)} UAH / од.</span>
+                        </div>
                       </div>
                     </div>
 
@@ -351,8 +363,15 @@ export default function CartAndCheckout({
                       ))}
                     </select>
                   ) : (
-                    <div className="p-2.5 border border-[#333333] bg-[#050505] text-zinc-600 uppercase text-[9px]">
-                      Оберіть місто для формування списку точок видачі
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        value={manualBranchText}
+                        onChange={e => setManualBranchText(e.target.value)}
+                        placeholder="Введіть номер відділення або адресу доставки..."
+                        className="w-full bg-black border border-[#333333] text-white p-2.5 focus:border-white focus:outline-none text-[10px]"
+                      />
+                      <span className="text-[8px] text-zinc-650 uppercase block font-medium">Корисна опція: Введіть відділення вручну в разі збою інтеграції НП</span>
                     </div>
                   )}
                 </div>
@@ -384,6 +403,12 @@ export default function CartAndCheckout({
                 ))}
               </div>
             </div>
+
+            {validationErrorMessage && (
+              <div className="bg-[#8a0303]/10 border border-[#8a0303] text-red-400 p-3 text-[10px] uppercase font-bold text-center animate-fade">
+                ⚠ {validationErrorMessage}
+              </div>
+            )}
 
             <button
               type="submit"

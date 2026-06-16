@@ -16,8 +16,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-1",
     name: "SGB // ZIP-UP HOODIE SHIELD",
     description: "Об'ємне зіп-худі чорного кольору з масивним капюшоном, контрастними швами, кишенею-кенгуру та міцною металевою блискавкою.",
-    price: 1190,
-    image: "/goods/shield_hoodie.jpg",
+    price: 3400,
+    image: "duster",
     category: "outerwear",
     sizes: ["S", "M", "L", "XL"],
     tags: ["y2k", "hoodie", "grunge"],
@@ -30,8 +30,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-2",
     name: "SGB // DISTRESSED SWEATER DECAY",
     description: "В'язаний светр вільного аутфіту зі спущеними петлями та фактурними порізами вздовж кантів у стилі нульових.",
-    price: 950,
-    image: "/goods/decay_sweater.jpg",
+    price: 2400,
+    image: "sweater",
     category: "top",
     sizes: ["M", "L", "XL"],
     tags: ["distressed", "knitwear", "indie"],
@@ -44,8 +44,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-3",
     name: "SGB // LOW-RISE CARGO JEANS",
     description: "Широкі джинси мішкоподібного покрою з заниженою талією, накладними бічними кишенями та металевою фурнітурою.",
-    price: 1200,
-    image: "/goods/catacomb_jeans.jpg",
+    price: 3600,
+    image: "cargo",
     category: "bottom",
     sizes: ["S", "M", "L"],
     tags: ["denim", "cargo", "y2k"],
@@ -58,8 +58,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-4",
     name: "SGB // CHUNKY RETRO KICKS",
     description: "Важкі шкіряні кеди у стилі нульових років на посиленій амортизуючій підошві з широкими шнурками.",
-    price: 1200,
-    image: "/goods/retro_kicks.jpg",
+    price: 4900,
+    image: "boots",
     category: "shoes",
     sizes: ["40", "41", "42", "43", "44"],
     tags: ["shoes", "chunky", "indie"],
@@ -72,8 +72,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-5",
     name: "SGB // CHOKER CROSS COLLAR",
     description: "Чорний шкіряний матовий чокер з класичним срібним готичним хрестом.",
-    price: 650,
-    image: "/goods/cross_collar.jpg",
+    price: 1200,
+    image: "sunglasses",
     category: "accessories",
     sizes: ["OS"],
     tags: ["goth", "accessories"],
@@ -86,8 +86,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-6",
     name: "SGB // GRAPHIC PRINT MESH",
     description: "Напівпрозора сітчаста кофта з абстрактним димчастим темним принтом та подовженими рукавами.",
-    price: 790,
-    image: "/goods/graphic_mesh.jpg",
+    price: 1800,
+    image: "outerwear",
     category: "top",
     sizes: ["M", "L", "XL"],
     tags: ["mesh", "indie-sleaze"],
@@ -100,8 +100,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-7",
     name: "SGB // SKULL COTTON TSHIRT",
     description: "Футболка вільного крою із вицвілої важкої бавовни з великим графічним вінтажним принтом черепа.",
-    price: 890,
-    image: "/goods/skull_heavy_tee.jpg",
+    price: 1900,
+    image: "tee",
     category: "top",
     sizes: ["S", "M", "L", "XL"],
     tags: ["tshirt", "skull", "grunge"],
@@ -114,8 +114,8 @@ const DEFAULT_PRODUCTS = [
     id: "prod-8",
     name: "SGB // NYLON BODYPACK ZIP",
     description: "Ергономічна сумка на одне плече з широким регульованим лямочним ременем та кишенями на замках.",
-    price: 820,
-    image: "/goods/nylon_bodypack.jpg",
+    price: 2100,
+    image: "bag",
     category: "accessories",
     sizes: ["OS"],
     tags: ["bag", "tech"],
@@ -179,6 +179,7 @@ interface Database {
     connected: boolean;
     adminChatId?: number;
   };
+  visitorCounter?: number;
 }
 
 // Ensure local persistence
@@ -214,6 +215,89 @@ function writeDB(db: Database) {
   }
 }
 
+function convertLocalProductsAndDraftsToBase64(db: Database) {
+  let changed = false;
+
+  const toB64 = (filePath: string): string | null => {
+    if (fs.existsSync(filePath)) {
+      try {
+        const data = fs.readFileSync(filePath);
+        const ext = path.extname(filePath).toLowerCase();
+        let mime = "image/jpeg";
+        if (ext === ".png") mime = "image/png";
+        else if (ext === ".webp") mime = "image/webp";
+        return `data:${mime};base64,${data.toString("base64")}`;
+      } catch (e) {
+        console.error(`Error reading for base64: ${filePath}`, e);
+      }
+    }
+    return null;
+  };
+
+  if (db.products && Array.isArray(db.products)) {
+    db.products.forEach((p: any) => {
+      // Decode image paths
+      if (p.image && !p.image.startsWith("data:") && !p.image.startsWith("http")) {
+        let filename = path.basename(p.image.split('?')[0]);
+        // If it was just a label like "duster"
+        if (!filename.includes(".") && !p.image.startsWith("/")) {
+          const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
+          const index = (sum % 21) + 1;
+          filename = `photo_${index}_2026-06-14_22-08-07.jpg`;
+        }
+
+        let fullPath = path.join(process.cwd(), "src/goods", filename);
+        if (!fs.existsSync(fullPath)) {
+          fullPath = path.join(process.cwd(), "src/goods_processed", filename);
+        }
+
+        const b64 = toB64(fullPath);
+        if (b64) {
+          p.image = b64;
+          changed = true;
+        }
+      }
+
+      if (p.telegramImage && !p.telegramImage.startsWith("data:") && !p.telegramImage.startsWith("http")) {
+        const filename = path.basename(p.telegramImage.split('?')[0]);
+        let fullPath = path.join(process.cwd(), "src/goods", filename);
+        if (!fs.existsSync(fullPath)) {
+          fullPath = path.join(process.cwd(), "src/goods_processed", filename);
+        }
+
+        const b64 = toB64(fullPath);
+        if (b64) {
+          p.telegramImage = b64;
+          changed = true;
+        }
+      }
+    });
+  }
+
+  if (db.telegramDrafts && Array.isArray(db.telegramDrafts)) {
+    db.telegramDrafts.forEach((d: any) => {
+      if (d.imageUrl && !d.imageUrl.startsWith("data:") && !d.imageUrl.startsWith("http")) {
+        const filename = path.basename(d.imageUrl.split('?')[0]);
+        let fullPath = path.join(process.cwd(), "src/goods", filename);
+        if (!fs.existsSync(fullPath)) {
+          fullPath = path.join(process.cwd(), "src/goods_processed", filename);
+        }
+
+        const b64 = toB64(fullPath);
+        if (b64) {
+          d.imageUrl = b64;
+          changed = true;
+        }
+      }
+    });
+  }
+
+  if (changed) {
+    console.log("Automatically converted local paths to base64 embedded assets inside void_archive_db.json");
+    writeDB(db);
+  }
+}
+
 function moveGoodsFileToProcessed(imageUrl: string) {
   if (!imageUrl) return;
   const filename = path.basename(imageUrl.split('?')[0]);
@@ -234,13 +318,7 @@ function moveGoodsFileToProcessed(imageUrl: string) {
   }
 }
 
-function ensureCleanImageAssets() {
-  // Naming fully cleaned up and migrated to human-readable names.
-  console.log("All image assets normalized and renamed.");
-}
-
 async function startServer() {
-  ensureCleanImageAssets();
   const app = express();
   app.use(express.json());
 
@@ -338,6 +416,7 @@ async function startServer() {
 
   // Initialize DB helper
   let dbObj = readDB();
+  convertLocalProductsAndDraftsToBase64(dbObj);
 
   // Shared Gemini client setup using recommended structure and User-Agent
   let ai: GoogleGenAI | null = null;
@@ -609,7 +688,7 @@ async function startServer() {
                       finalPrice = Number(captionPriceMatch[1]);
                     }
 
-                    // Create beautiful draft product
+                    // Create beautiful draft product with integrated base64
                     const draftId = "draft-" + Date.now();
                     const newDraft = {
                       id: draftId,
@@ -621,7 +700,7 @@ async function startServer() {
                       category: analysis.category,
                       sizes: analysis.sizes,
                       tags: analysis.tags,
-                      imageUrl: `/api/telegram-image?file_id=${fileId}`,
+                      imageUrl: `data:${mimeType};base64,${b64}`,
                       createdAt: new Date().toLocaleDateString("uk-UA") + " " + new Date().toLocaleTimeString("uk-UA")
                     };
                     
@@ -888,6 +967,32 @@ async function startServer() {
     res.json({ success: true, token: "", connected: false });
   });
 
+  app.post("/api/telegram-config/test", async (req, res) => {
+    const config = dbObj.telegramConfig;
+    if (!config || !config.token) {
+      return res.status(400).json({ success: false, error: "Токен не встановлено в адмін-панелі." });
+    }
+    if (!config.adminChatId) {
+      return res.status(400).json({ 
+        success: false, 
+        error: "ID адміністратора не знайдено! Напишіть будь-ласка у вашого бота у Telegram '/start', щоб зареєструватись." 
+      });
+    }
+
+    try {
+      const tgRes = await sendTelegramMessage(config.token, config.adminChatId, "⚡ SOUND CHECK");
+      if (tgRes && tgRes.ok) {
+        return res.json({ success: true });
+      } else {
+        const errorDesc = tgRes?.description || "Помилка відправки Telegram";
+        return res.status(500).json({ success: false, error: `${errorDesc}. Перевірте токен або запустіть бота.` });
+      }
+    } catch (e: any) {
+      console.error(e);
+      return res.status(500).json({ success: false, error: e.message || "Помилка підключення до Telegram" });
+    }
+  });
+
   app.post("/api/telegram-drafts/:id/price", (req, res) => {
     const { id } = req.params;
     const { price } = req.body;
@@ -995,12 +1100,22 @@ async function startServer() {
           parsed = { name, description, price, category, sizes, tags };
         }
 
+        // Convert to base64 immediately for persistence
+        let base64Image = `/goods/${file}`;
+        try {
+          const fileContent = fs.readFileSync(filePath);
+          const fileMime = file.endsWith(".png") ? "image/png" : file.endsWith(".webp") ? "image/webp" : "image/jpeg";
+          base64Image = `data:${fileMime};base64,${fileContent.toString("base64")}`;
+        } catch (e) {
+          console.error(`Error encoding image during folder import: ${file}`, e);
+        }
+
         const newDraft = {
           id: "draft-imported-" + Date.now() + "-" + fileHash,
           name: (parsed.name || "SGB // UNTITLED PIECE").toUpperCase(),
           description: parsed.description || "Концептуальний виріб альтернативного стилю SGB SECUM.",
           price: Number(parsed.price) || 2800,
-          imageUrl: `/goods/${file}`,
+          imageUrl: base64Image,
           category: parsed.category || "outerwear",
           sizes: parsed.sizes && Array.isArray(parsed.sizes) ? parsed.sizes : ["OS"],
           tags: parsed.tags && Array.isArray(parsed.tags) ? parsed.tags : ["secum-goods"],
@@ -1011,6 +1126,19 @@ async function startServer() {
 
         dbObj.telegramDrafts.unshift(newDraft);
         newlyProcessed.push(newDraft);
+
+        // Physically transfer processed photo out of src/goods to src/goods_processed
+        const destDir = path.join(process.cwd(), "src/goods_processed");
+        if (!fs.existsSync(destDir)) {
+          fs.mkdirSync(destDir, { recursive: true });
+        }
+        const destPath = path.join(destDir, file);
+        try {
+          fs.renameSync(filePath, destPath);
+          console.log(`Relocated processed file ${file} from goods to goods_processed`);
+        } catch (renameErr) {
+          console.error(`Failed to physically move processed file: ${file}`, renameErr);
+        }
       }
 
       if (newlyProcessed.length > 0) {
@@ -1058,7 +1186,7 @@ async function startServer() {
       const draftId = "draft-" + Date.now();
       const mockImageUrl = base64 && base64 !== "MOCK_BASE64" 
         ? base64 
-        : `/src/assets/images/nocturnal_vampire_mural.jpg`; // beautiful gothic template placeholder
+        : `/src/assets/images/gothic_vampire_fresco_1781371444695.jpg`; // beautiful gothic template placeholder
         
       const newDraft = {
         id: draftId,
@@ -1219,21 +1347,52 @@ async function startServer() {
     res.json({ success: true, message: "Product deleted" });
   });
 
-  app.post("/api/products/:id/view", (req, res) => {
-    const { id } = req.params;
-    const product = dbObj.products.find(p => p.id === id);
-    if (!product) {
-      return res.status(404).json({ error: "Product not found" });
+  // Register sequential visitor IDs (1, 2, 3...)
+  app.post("/api/visitors/register", (req, res) => {
+    if (typeof dbObj.visitorCounter === "undefined") {
+      dbObj.visitorCounter = 0;
     }
+    dbObj.visitorCounter += 1;
+    writeDB(dbObj);
+    res.json({ visitorNum: dbObj.visitorCounter });
+  });
+
+  // Track product viewing with Visitor ID details
+  app.post("/api/track/view-product", (req, res) => {
+    const { visitorNum, productId, productName, price } = req.body;
+    const config = dbObj.telegramConfig;
+    if (config?.token && config?.adminChatId) {
+      const msg = `👀 Покупець №${visitorNum || "Гість"} переглядає товар:\n👉 ${productName || "Невідомий товар"} (${price || "?"} UAH)\nID: ${productId || "немає"}`;
+      sendTelegramMessage(config.token, config.adminChatId, msg).catch(err => {
+        console.error("Failed to send TG view notification:", err);
+      });
+    }
+    res.json({ success: true });
+  });
+
+  // Track category viewing with Visitor ID details
+  app.post("/api/track/view-category", (req, res) => {
+    const { visitorNum, category } = req.body;
+    let categoryNameUa = category || "all";
+    if (category === "all") categoryNameUa = "Всі товари (ALL)";
+    else if (category === "outerwear") categoryNameUa = "Верхній одяг (OUTERWEAR)";
+    else if (category === "top") categoryNameUa = "Топи/Худі (TOP)";
+    else if (category === "bottom") categoryNameUa = "Штани/Карго (BOTTOM)";
+    else if (category === "shoes") categoryNameUa = "Взуття (SHOES)";
+    else if (category === "accessories") categoryNameUa = "Аксесуари (ACCESSORIES)";
 
     const config = dbObj.telegramConfig;
     if (config?.token && config?.adminChatId) {
-      const msg = `Product viewed: ${product.name.toUpperCase()} (${product.id}) | Category: ${product.category.toUpperCase()} | Price: ${product.price} UAH`;
+      const msg = `📂 Покупець №${visitorNum || "Гість"} переглядає категорію:\n👉 ${categoryNameUa.toUpperCase()}`;
       sendTelegramMessage(config.token, config.adminChatId, msg).catch(err => {
-        console.error("Failed to transmit view statistic:", err);
+        console.error("Failed to send TG category view notification:", err);
       });
     }
+    res.json({ success: true });
+  });
 
+  // Backup compatibility route
+  app.post("/api/products/:id/view", (req, res) => {
     res.json({ success: true });
   });
 

@@ -12,31 +12,8 @@ const getProductImageUrl = (p: any): string => {
   }
   // Sum chars of id to map it to one of the 21 real clothes photos in src/goods/ directory
   const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-  const index = (sum % 21);
-  const NEW_GOODS_NAMES = [
-    "abyss_hoodie.jpg",
-    "skeletal_sweater.jpg",
-    "obsidian_cargo.jpg",
-    "monolith_sneakers.jpg",
-    "gargoyle_choker.jpg",
-    "spectral_mesh.jpg",
-    "shield_hoodie.jpg",
-    "decay_sweater.jpg",
-    "catacomb_jeans.jpg",
-    "retro_kicks.jpg",
-    "cross_collar.jpg",
-    "graphic_mesh.jpg",
-    "skull_heavy_tee.jpg",
-    "nylon_bodypack.jpg",
-    "unisex_coat.jpg",
-    "cyber_goth_ring.jpg",
-    "leather_tactical_glove.jpg",
-    "asymmetric_cardigan.jpg",
-    "tactical_rig.jpg",
-    "gothic_shacket.jpg",
-    "memento_mori_pendant.jpg"
-  ];
-  return `/goods/${NEW_GOODS_NAMES[index]}`;
+  const index = (sum % 21) + 1;
+  return `/goods/photo_${index}_2026-06-14_22-08-07.jpg`;
 };
 
 interface CrmDashboardProps {
@@ -94,6 +71,21 @@ export default function CrmDashboard({
       triggerToast("❌ Помилка сканування папки src/goods");
     } finally {
       setIsScanningGoods(false);
+    }
+  };
+
+  const handleTestBot = async () => {
+    try {
+      const res = await fetch("/api/telegram-config/test", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        triggerToast("✙ СИГНАЛ 'SOUND CHECK' ВІДПРАВЛЕНО В TELEGRAM!");
+      } else {
+        triggerToast(`❌ Помилка перевірки: ${data.error || "Невідомо"}`);
+      }
+    } catch (err) {
+      console.error(err);
+      triggerToast("❌ Помилка з'єднання при відправці тесту.");
     }
   };
 
@@ -387,8 +379,8 @@ export default function CrmDashboard({
   // Preloaded template background options
   const getTemplateMockImageB64 = (t: string) => {
     // Return relative layout images that already exist
-    if (t === 'jacket') return '/src/assets/images/nocturnal_vampire_mural.jpg';
-    return '/src/assets/images/monochrome_lookbook_hero.jpg';
+    if (t === 'jacket') return '/src/assets/images/gothic_vampire_fresco_1781371444695.jpg';
+    return '/src/assets/images/lookbook_hero_1781370265591.jpg';
   };
 
   // Custom Toast State (replaces standard alert)
@@ -1221,6 +1213,19 @@ export default function CrmDashboard({
                       * Бот самостійно буде зчитувати фотографії одягу, відправляти їх на Gemini ШІ та створювати чернетки в кабінеті реального часу.
                     </p>
                     
+                    <div className="pt-3 border-t border-zinc-950 flex flex-col sm:flex-row justify-between items-center gap-3">
+                      <div className="flex flex-col gap-1 items-start text-[8.5px] text-zinc-400">
+                        <span className="font-bold text-[#8a0303]">ПЕРЕВІРКА ПІДКЛЮЧЕННЯ:</span>
+                        <span>* Для перевірки спочатку обов'язково напишіть <b>/start</b> боту у Telegram!</span>
+                      </div>
+                      <button
+                        onClick={handleTestBot}
+                        className="bg-zinc-900 border border-[#8a0303] text-[#8a0303] hover:bg-[#8a0303] hover:text-white px-4 py-2 text-[9.5px] uppercase font-mono font-bold transition-all tracking-widest cursor-pointer whitespace-nowrap"
+                      >
+                        ⚡ СИГНАЛ ПЕРЕВІРКИ (SOUND CHECK)
+                      </button>
+                    </div>
+
                     <div className="pt-3 border-t border-zinc-950 flex justify-end">
                       <button
                         onClick={handleResetTgConfig}

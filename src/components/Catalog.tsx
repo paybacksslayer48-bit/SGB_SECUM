@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Product } from '../types';
-import { ShoppingCart, ArrowLeft } from 'lucide-react';
+import { ShoppingCart, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { Language, translations } from '../translations';
+import { motion, AnimatePresence } from 'motion/react';
 
 export const getProductImageUrl = (p: any): string => {
   if (p.image && (p.image.startsWith("data:") || p.image.startsWith("http") || p.image.startsWith("/"))) {
@@ -11,31 +12,8 @@ export const getProductImageUrl = (p: any): string => {
     return p.telegramImage;
   }
   const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-  const index = (sum % 21);
-  const NEW_GOODS_NAMES = [
-    "abyss_hoodie.jpg",
-    "skeletal_sweater.jpg",
-    "obsidian_cargo.jpg",
-    "monolith_sneakers.jpg",
-    "gargoyle_choker.jpg",
-    "spectral_mesh.jpg",
-    "shield_hoodie.jpg",
-    "decay_sweater.jpg",
-    "catacomb_jeans.jpg",
-    "retro_kicks.jpg",
-    "cross_collar.jpg",
-    "graphic_mesh.jpg",
-    "skull_heavy_tee.jpg",
-    "nylon_bodypack.jpg",
-    "unisex_coat.jpg",
-    "cyber_goth_ring.jpg",
-    "leather_tactical_glove.jpg",
-    "asymmetric_cardigan.jpg",
-    "tactical_rig.jpg",
-    "gothic_shacket.jpg",
-    "memento_mori_pendant.jpg"
-  ];
-  return `/goods/${NEW_GOODS_NAMES[index]}`;
+  const index = (sum % 21) + 1;
+  return `/goods/photo_${index}_2026-06-14_22-08-07.jpg`;
 };
 
 interface CatalogProps {
@@ -97,10 +75,22 @@ export default function Catalog({
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [activeDiscountTooltip, setActiveDiscountTooltip] = useState<string | null>(null);
+  const [justAdded, setJustAdded] = useState<boolean>(false);
 
   const handleSelectProduct = (p: Product) => {
     setSelectedProduct(p);
-    fetch(`/api/products/${p.id}/view`, { method: 'POST' }).catch(err => {
+    const cachedVisitor = localStorage.getItem('sgb_visitor_num');
+    const visNum = cachedVisitor ? Number(cachedVisitor) : null;
+    fetch(`/api/track/view-product`, { 
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visitorNum: visNum,
+        productId: p.id,
+        productName: p.name,
+        price: Math.round(p.price * 0.8)
+      })
+    }).catch(err => {
       console.error("View tracking error:", err);
     });
   };
@@ -209,12 +199,12 @@ export default function Catalog({
               <h1 className="text-3xl md:text-5xl font-sans tracking-tight text-white font-black uppercase leading-tight">
                 {selectedProduct.name}
               </h1>
-              <div className="flex flex-wrap items-center gap-3 pt-2">
+               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <span className="text-zinc-500 line-through text-lg font-mono">
-                  {Math.round(selectedProduct.price / 0.8)} UAH
+                  {selectedProduct.price} UAH
                 </span>
                 <span className="text-2xl text-white font-mono tracking-widest font-black">
-                  {selectedProduct.price} UAH
+                  {Math.round(selectedProduct.price * 0.8)} UAH
                 </span>
                 <div className="relative group/dt">
                   <button 
@@ -266,12 +256,61 @@ export default function Catalog({
             {/* Action buttons list */}
             <div className="flex flex-col sm:flex-row gap-3 pt-4 font-mono">
               <button
-                onClick={() => onAddToCart(selectedProduct, selectedSize)}
-                className="flex-1 bg-white hover:bg-neutral-200 text-black py-4 px-6 text-xs font-extrabold tracking-widest uppercase transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                onClick={() => {
+                  const sizeToUse = selectedSize || selectedProduct.sizes[0] || 'UNI';
+                  onAddToCart(selectedProduct, sizeToUse);
+                  setJustAdded(true);
+                  setTimeout(() => setJustAdded(false), 3500);
+                }}
+                className={`flex-1 py-4 px-6 text-xs font-extrabold tracking-widest uppercase transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md ${
+                  justAdded
+                    ? 'bg-green-600 text-white'
+                    : 'bg-white hover:bg-neutral-200 text-black'
+                }`}
               >
-                <ShoppingCart size={13} /> {t('add_to_cart')}
+                {justAdded ? (
+                  <>
+                    <CheckCircle2 size={13} className="text-white animate-bounce" />
+                    <span>
+                      {lang === 'en' && 'ADDED TO CART ✓'}
+                      {lang === 'ru' && 'ДОБАВЛЕНО В КОРЗИНУ ✓'}
+                      {lang === 'uk' && 'ДОДАНО В КОШИК ✓'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ShoppingCart size={13} />
+                    <span>{t('add_to_cart')}</span>
+                  </>
+                )}
               </button>
             </div>
+
+            {/* NEAT POPUP NOTIFICATION AT THE TOP OF COMPONENT */}
+            <AnimatePresence>
+              {justAdded && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95, y: -20 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.95, y: -20 }}
+                  className="fixed top-8 left-1/2 -translate-x-1/2 bg-black border border-green-500 rounded-none p-4 shadow-2xl z-50 flex items-center gap-4 max-w-sm w-[90%] font-mono animate-pulse"
+                >
+                  <div className="w-8 h-8 rounded-full bg-green-500/10 border border-green-500 flex items-center justify-center text-green-500 font-extrabold">
+                    ✓
+                  </div>
+                  <div className="flex-1 space-y-0.5 text-left">
+                    <span className="font-extrabold text-green-500 block text-[10px] tracking-widest">
+                      {lang === 'en' && 'ADDED TO SHOPPING CART'}
+                      {lang === 'ru' && 'УСПЕШНО ДОБАВЛЕНО В КОРЗИНУ'}
+                      {lang === 'uk' && 'ДОДАНО ДО ВАШОГО КОШИКА'}
+                    </span>
+                    <span className="text-zinc-200 block text-[11px] font-sans leading-tight">
+                      {selectedProduct.name} [{selectedSize || selectedProduct.sizes[0] || 'UNI'}]
+                    </span>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
           </div>
 
@@ -288,7 +327,7 @@ export default function Catalog({
         
         <div 
           className="absolute inset-0 bg-cover bg-center opacity-90 contrast-[135%] grayscale-[10%] brightness-[45%] transition-transform duration-1000 group-hover:scale-102 shadow-[inset_0_0_100px_rgba(0,0,0,0.95)]"
-          style={{ backgroundImage: "url('/src/assets/images/nocturnal_vampire_mural.jpg')" }}
+          style={{ backgroundImage: "url('/src/assets/images/gothic_vampire_fresco_1781371444695.jpg')" }}
         />
         
         <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-black pointer-events-none" />
@@ -377,10 +416,10 @@ export default function Catalog({
                 </h3>
                 <div className="flex flex-wrap items-center gap-2 font-mono text-xs md:text-sm">
                   <span className="text-zinc-550 line-through text-xs font-semibold">
-                    {Math.round(p.price / 0.8)} UAH
+                    {p.price} UAH
                   </span>
                   <span className="text-zinc-350 font-black tracking-wider text-sm md:text-base">
-                    {p.price} UAH
+                    {Math.round(p.price * 0.8)} UAH
                   </span>
                   
                   {/* Tooltip on grid item - hover & click toggles */}
