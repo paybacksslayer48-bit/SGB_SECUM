@@ -9,6 +9,7 @@ import Reviews from './components/Reviews';
 import { Language, translations } from './translations';
 import { ShoppingBag, Laptop, Layers, Users2, Database, ShieldCheck, Heart, Sparkles, User, HelpCircle, Send, Music } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { Analytics } from '@vercel/analytics/react';
 
 export default function App() {
   const [activeTab, setActiveTab ] = useState<'home' | 'catalog' | 'info' | 'reviews' | 'cart' | 'admin'>('home');
@@ -1151,6 +1152,7 @@ export default function App() {
         </div>
       </footer>
 
+      <Analytics />
     </div>
   );
 }
