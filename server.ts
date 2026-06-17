@@ -3,9 +3,29 @@ import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
+import admin from "firebase-admin";
 
 const PORT = 3000;
 const DB_FILE = path.join(process.cwd(), "void_archive_db.json");
+
+// Initialize Firebase Admin SDK using firebase-applet-config.json
+let firestoreDb: any = null;
+try {
+  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+  if (fs.existsSync(configPath)) {
+    const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    admin.initializeApp({
+      projectId: firebaseConfig.projectId
+    });
+    const dbId = firebaseConfig.firestoreDatabaseId;
+    firestoreDb = dbId ? (admin as any).firestore(dbId) : (admin as any).firestore();
+    console.log("Firebase Firestore initialized with Project ID:", firebaseConfig.projectId, "Database ID:", dbId || "default");
+  } else {
+    console.error("firebase-applet-config.json not found, skipping cloud persistence initialization.");
+  }
+} catch (err) {
+  console.error("Failed to initialize Firebase Admin SDK:", err);
+}
 
 // Ensure old DB file is loaded and persistently stored to secure admin drafts and inventory
 // If the DB file does not exist, it will be automatically formatted and pre-seeded on first run.
@@ -207,9 +227,272 @@ function readDB(): Database {
   return initial;
 }
 
+async function syncFromFirestore(db: Database): Promise<Database> {
+  if (!firestoreDb) return db;
+  try {
+    console.log("Syncing database tables from Google Cloud Firestore...");
+
+    // 1. Sync Products
+    const productsSnapshot = await firestoreDb.collection("products").get();
+    if (!productsSnapshot.empty) {
+      const dbProducts: any[] = [];
+      productsSnapshot.forEach((doc: any) => {
+        dbProducts.push(doc.data());
+      });
+      db.products = dbProducts;
+      console.log(`Loaded ${dbProducts.length} products from Firestore.`);
+    } else {
+      console.log("Firestore products collection is empty. Seeding defaults...");
+      for (const p of db.products) {
+        await firestoreDb.collection("products").doc(p.id).set(p);
+      }
+    }
+
+    // 2. Sync Orders
+    const ordersSnapshot = await firestoreDb.collection("orders").get();
+    if (!ordersSnapshot.empty) {
+      const dbOrders: any[] = [];
+      ordersSnapshot.forEach((doc: any) => {
+        dbOrders.push(doc.data());
+      });
+      db.orders = dbOrders;
+      console.log(`Loaded ${dbOrders.length} orders from Firestore.`);
+    } else if (db.orders && db.orders.length > 0) {
+      console.log("Seeding existing local orders to Firestore...");
+      for (const o of db.orders) {
+        await firestoreDb.collection("orders").doc(o.id).set(o);
+      }
+    }
+
+    // 3. Sync TelegramDrafts
+    const draftsSnapshot = await firestoreDb.collection("telegramDrafts").get();
+    if (!draftsSnapshot.empty) {
+      const dbDrafts: any[] = [];
+      draftsSnapshot.forEach((doc: any) => {
+        dbDrafts.push(doc.data());
+      });
+      db.telegramDrafts = dbDrafts;
+      console.log(`Loaded ${dbDrafts.length} telegram drafts from Firestore.`);
+    } else if (db.telegramDrafts && db.telegramDrafts.length > 0) {
+      console.log("Seeding existing local telegram drafts to Firestore...");
+      for (const d of db.telegramDrafts) {
+        await firestoreDb.collection("telegramDrafts").doc(d.id).set(d);
+      }
+    }
+
+    // 4. Sync TelegramConfig
+    const configDoc = await firestoreDb.collection("config").doc("telegramConfig").get();
+    if (configDoc.exists) {
+      db.telegramConfig = configDoc.data();
+      console.log("Loaded telegram config from Firestore:", db.telegramConfig);
+    } else if (db.telegramConfig) {
+      await firestoreDb.collection("config").doc("telegramConfig").set(db.telegramConfig);
+    }
+
+    // 5. Sync VisitorCounter
+    const counterDoc = await firestoreDb.collection("config").doc("visitorCounter").get();
+    if (counterDoc.exists) {
+      const data = counterDoc.data();
+      db.visitorCounter = data.visitorCounter || 0;
+      console.log("Loaded visitor counter from Firestore:", db.visitorCounter);
+    } else if (typeof db.visitorCounter !== "undefined") {
+      await firestoreDb.collection("config").doc("visitorCounter").set({ visitorCounter: db.visitorCounter });
+    }
+
+    // Capture the state locally
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), "utf-8");
+  } catch (err) {
+    console.error("Error syncing from Firestore:", err);
+  }
+  return db;
+}
+
+async function uploadToStorage(base64OrBuffer: string | Buffer, filename: string, mimeType: string): Promise<string> {
+  if (!firestoreDb) {
+    console.warn("Storage upload skipped - Firestore/Firebase not initialized.");
+    return "";
+  }
+  try {
+    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    if (!fs.existsSync(configPath)) {
+      console.warn("firebase-applet-config.json not found, storage upload skipped.");
+      return "";
+    }
+    const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    const bucketName = firebaseConfig.storageBucket;
+    if (!bucketName) {
+      console.warn("storageBucket not configured in firebase-applet-config.json, storage upload skipped.");
+      return "";
+    }
+
+    const bucket = (admin as any).storage().bucket(bucketName);
+    const file = bucket.file(`uploaded_photos/${filename}`);
+    
+    let buffer: Buffer;
+    if (typeof base64OrBuffer === "string") {
+      let cleanBase64 = base64OrBuffer;
+      if (base64OrBuffer.startsWith("data:")) {
+        cleanBase64 = base64OrBuffer.split(",")[1];
+      }
+      buffer = Buffer.from(cleanBase64, "base64");
+    } else {
+      buffer = base64OrBuffer;
+    }
+
+    await file.save(buffer, {
+      metadata: {
+        contentType: mimeType,
+      },
+    });
+
+    // Make the file publicly accessible
+    try {
+      await file.makePublic();
+    } catch (pubErr) {
+      console.warn("Failed to set makePublic directly, fallback to default public URL", pubErr);
+    }
+
+    // Standard Google Cloud Storage/Firebase URL structure:
+    const encodedPath = encodeURIComponent(`uploaded_photos/${filename}`);
+    const publicUrl = `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedPath}?alt=media`;
+    console.log("Uploaded successfully to Firebase Storage. URL:", publicUrl);
+    return publicUrl;
+  } catch (err) {
+    console.error("Firebase Storage Upload Error:", err);
+    return "";
+  }
+}
+
+async function syncToFirestore(db: Database) {
+  if (!firestoreDb) return;
+  try {
+    // Self-healing: Automatically migrate any bloated Base64 strings to lightweight Firebase Storage URLs
+    for (const p of db.products as any[]) {
+      if (p.image && p.image.startsWith("data:")) {
+        try {
+          const match = p.image.match(/^data:([^;]+);base64,/);
+          const mime = match ? match[1] : "image/jpeg";
+          const ext = mime.split("/")[1] || "jpg";
+          const filename = `product_migrated_${p.id}_${Date.now()}.${ext}`;
+          console.log(`Migrating product ${p.id} image from base64 to Firebase Storage...`);
+          const url = await uploadToStorage(p.image, filename, mime);
+          if (url) {
+            p.image = url;
+          }
+        } catch (migErr) {
+          console.error(`Failed to migrate product ${p.id} image:`, migErr);
+        }
+      }
+      if (p.telegramImage && p.telegramImage.startsWith("data:")) {
+        try {
+          const match = p.telegramImage.match(/^data:([^;]+);base64,/);
+          const mime = match ? match[1] : "image/jpeg";
+          const ext = mime.split("/")[1] || "jpg";
+          const filename = `product_migrated_tg_${p.id}_${Date.now()}.${ext}`;
+          const url = await uploadToStorage(p.telegramImage, filename, mime);
+          if (url) {
+            p.telegramImage = url;
+          }
+        } catch (migErr) {
+          console.error(`Failed to migrate product ${p.id} telegramImage:`, migErr);
+        }
+      }
+    }
+
+    if (db.telegramDrafts && Array.isArray(db.telegramDrafts)) {
+      for (const d of db.telegramDrafts) {
+        if (d.imageUrl && d.imageUrl.startsWith("data:")) {
+          try {
+            const match = d.imageUrl.match(/^data:([^;]+);base64,/);
+            const mime = match ? match[1] : "image/jpeg";
+            const ext = mime.split("/")[1] || "jpg";
+            const filename = `draft_migrated_${d.id}_${Date.now()}.${ext}`;
+            console.log(`Migrating draft ${d.id} image from base64 to Firebase Storage...`);
+            const url = await uploadToStorage(d.imageUrl, filename, mime);
+            if (url) {
+              d.imageUrl = url;
+            }
+          } catch (migErr) {
+            console.error(`Failed to migrate draft ${d.id} image:`, migErr);
+          }
+        }
+      }
+    }
+
+    // 1. Sync Products (overwriting or aligning)
+    const productsSnapshot = await firestoreDb.collection("products").get();
+    const existingIds = new Set(db.products.map(p => p.id));
+    
+    // Delete removed products
+    const deletePromises: Promise<any>[] = [];
+    productsSnapshot.forEach((doc: any) => {
+      if (!existingIds.has(doc.id)) {
+        deletePromises.push(doc.ref.delete());
+      }
+    });
+    await Promise.all(deletePromises);
+
+    // Save/update existing products
+    const productPromises = db.products.map(p => {
+      return firestoreDb.collection("products").doc(p.id).set(p);
+    });
+    await Promise.all(productPromises);
+
+    // 2. Sync Orders
+    const ordersSnapshot = await firestoreDb.collection("orders").get();
+    const existingOrderIds = new Set(db.orders.map(o => o.id));
+    const deleteOrderPromises: Promise<any>[] = [];
+    ordersSnapshot.forEach((doc: any) => {
+      if (!existingOrderIds.has(doc.id)) {
+        deleteOrderPromises.push(doc.ref.delete());
+      }
+    });
+    await Promise.all(deleteOrderPromises);
+
+    const orderPromises = db.orders.map(o => {
+      return firestoreDb.collection("orders").doc(o.id).set(o);
+    });
+    await Promise.all(orderPromises);
+
+    // 3. Sync TelegramDrafts
+    const draftsSnapshot = await firestoreDb.collection("telegramDrafts").get();
+    const existingDraftIds = new Set((db.telegramDrafts || []).map(d => d.id));
+    const deleteDraftPromises: Promise<any>[] = [];
+    draftsSnapshot.forEach((doc: any) => {
+      if (!existingDraftIds.has(doc.id)) {
+        deleteDraftPromises.push(doc.ref.delete());
+      }
+    });
+    await Promise.all(deleteDraftPromises);
+
+    const draftPromises = (db.telegramDrafts || []).map(d => {
+      return firestoreDb.collection("telegramDrafts").doc(d.id).set(d);
+    });
+    await Promise.all(draftPromises);
+
+    // 4. Sync TelegramConfig
+    if (db.telegramConfig) {
+      await firestoreDb.collection("config").doc("telegramConfig").set(db.telegramConfig);
+    }
+
+    // 5. Sync VisitorCounter
+    if (typeof db.visitorCounter !== "undefined") {
+      await firestoreDb.collection("config").doc("visitorCounter").set({ visitorCounter: db.visitorCounter });
+    }
+
+    console.log("Successfully synchronized all entities to Google Cloud Firestore.");
+  } catch (err) {
+    console.error("Error synchronizing to Firestore:", err);
+  }
+}
+
 function writeDB(db: Database) {
   try {
     fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), "utf-8");
+    // Background cloud replication
+    syncToFirestore(db).catch(err => {
+      console.error("Background Firestore sync failed:", err);
+    });
   } catch (err) {
     console.error("Error writing to database file:", err);
   }
@@ -241,14 +524,28 @@ function convertLocalProductsAndDraftsToBase64(db: Database) {
         let filename = path.basename(p.image.split('?')[0]);
         // If it was just a label like "duster"
         if (!filename.includes(".") && !p.image.startsWith("/")) {
+          const cat = (p.category || "").toLowerCase();
           const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-          const index = (sum % 21) + 1;
-          filename = `photo_${index}_2026-06-14_22-08-07.jpg`;
+          let idx = 21;
+          if (cat.includes("bottom") || cat.includes("pant") || cat.includes("jean")) {
+            const pants = [3, 9];
+            idx = pants[sum % pants.length];
+          } else if (cat.includes("accessories") || cat.includes("accessory") || cat.includes("choker") || cat.includes("bag")) {
+            const accs = [5, 8, 21];
+            idx = accs[sum % accs.length];
+          } else if (cat.includes("shoes") || cat.includes("boot") || cat.includes("kick")) {
+            const shoes = [21, 3];
+            idx = shoes[sum % shoes.length];
+          } else {
+            const tops = [4, 6, 7, 8];
+            idx = tops[sum % tops.length];
+          }
+          filename = `item_${idx}.jpg`;
         }
 
-        let fullPath = path.join(process.cwd(), "src/goods", filename);
+        let fullPath = path.join(process.cwd(), "public/goods", filename);
         if (!fs.existsSync(fullPath)) {
-          fullPath = path.join(process.cwd(), "src/goods_processed", filename);
+          fullPath = path.join(process.cwd(), "public/goods_processed", filename);
         }
 
         const b64 = toB64(fullPath);
@@ -260,9 +557,9 @@ function convertLocalProductsAndDraftsToBase64(db: Database) {
 
       if (p.telegramImage && !p.telegramImage.startsWith("data:") && !p.telegramImage.startsWith("http")) {
         const filename = path.basename(p.telegramImage.split('?')[0]);
-        let fullPath = path.join(process.cwd(), "src/goods", filename);
+        let fullPath = path.join(process.cwd(), "public/goods", filename);
         if (!fs.existsSync(fullPath)) {
-          fullPath = path.join(process.cwd(), "src/goods_processed", filename);
+          fullPath = path.join(process.cwd(), "public/goods_processed", filename);
         }
 
         const b64 = toB64(fullPath);
@@ -278,9 +575,9 @@ function convertLocalProductsAndDraftsToBase64(db: Database) {
     db.telegramDrafts.forEach((d: any) => {
       if (d.imageUrl && !d.imageUrl.startsWith("data:") && !d.imageUrl.startsWith("http")) {
         const filename = path.basename(d.imageUrl.split('?')[0]);
-        let fullPath = path.join(process.cwd(), "src/goods", filename);
+        let fullPath = path.join(process.cwd(), "public/goods", filename);
         if (!fs.existsSync(fullPath)) {
-          fullPath = path.join(process.cwd(), "src/goods_processed", filename);
+          fullPath = path.join(process.cwd(), "public/goods_processed", filename);
         }
 
         const b64 = toB64(fullPath);
@@ -301,8 +598,8 @@ function convertLocalProductsAndDraftsToBase64(db: Database) {
 function moveGoodsFileToProcessed(imageUrl: string) {
   if (!imageUrl) return;
   const filename = path.basename(imageUrl.split('?')[0]);
-  const srcPath = path.join(process.cwd(), "src/goods", filename);
-  const destDir = path.join(process.cwd(), "src/goods_processed");
+  const srcPath = path.join(process.cwd(), "public/goods", filename);
+  const destDir = path.join(process.cwd(), "public/goods_processed");
   const destPath = path.join(destDir, filename);
 
   if (fs.existsSync(srcPath)) {
@@ -311,23 +608,51 @@ function moveGoodsFileToProcessed(imageUrl: string) {
         fs.mkdirSync(destDir, { recursive: true });
       }
       fs.renameSync(srcPath, destPath);
-      console.log(`Physically relocated ${filename} to src/goods_processed`);
+      console.log(`Physically relocated ${filename} to public/goods_processed`);
     } catch (err) {
       console.error(`Error moving file ${filename} to processed folder:`, err);
     }
   }
 }
 
+async function sendTelegramNotification(text: string) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) {
+    console.log(`[Telegram Simulation] Config not set in environment. Message content:\n${text}`);
+    return;
+  }
+  try {
+    const url = `https://api.telegram.org/bot${token}/sendMessage`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: text
+      })
+    });
+    if (!response.ok) {
+      console.error("Telegram Bot Message Send Failed:", await response.text());
+    } else {
+      console.log("Telegram notification sent successfully.");
+    }
+  } catch (err) {
+    console.error("Error sending Telegram message:", err);
+  }
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "50mb" }));
+  app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
   // Dynamic, custom-themed Gothic/Y2K alternative visual placeholder generator for empty (0-byte) image uploads
   const serveGoodsFile = (req: any, res: any) => {
     const filename = req.params.filename;
-    let filePath = path.join(process.cwd(), "src/goods", filename);
+    let filePath = path.join(process.cwd(), "public/goods", filename);
     if (!fs.existsSync(filePath)) {
-      filePath = path.join(process.cwd(), "src/goods_processed", filename);
+      filePath = path.join(process.cwd(), "public/goods_processed", filename);
     }
     
     let usePlaceholder = false;
@@ -410,12 +735,17 @@ async function startServer() {
   };
 
   app.get("/goods/:filename", serveGoodsFile);
-  app.get("/src/goods/:filename", serveGoodsFile);
+  app.get("/public/goods/:filename", serveGoodsFile);
   app.get("/goods_processed/:filename", serveGoodsFile);
-  app.get("/src/goods_processed/:filename", serveGoodsFile);
+  app.get("/public/goods_processed/:filename", serveGoodsFile);
 
   // Initialize DB helper
   let dbObj = readDB();
+
+  // Async load state from Google Cloud Firestore
+  dbObj = await syncFromFirestore(dbObj);
+
+  // Convert local paths to Base64 after loading from local or Firestore
   convertLocalProductsAndDraftsToBase64(dbObj);
 
   // Shared Gemini client setup using recommended structure and User-Agent
@@ -431,54 +761,7 @@ async function startServer() {
     });
   }
 
-  // ============================================
-  // TELEGRAM BOT INTEGRATION & CLIENT-LESS POLLER
-  // ============================================
-  let tgPollerActive = false;
-  let tgCurrentToken = "";
-  let tgLastUpdateId = 0;
 
-  async function sendTelegramMessage(token: string, chatId: number, text: string) {
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, text })
-      });
-      return await res.json();
-    } catch (err) {
-      console.error("Error sending TG message:", err);
-    }
-  }
-
-  async function sendTelegramMessageWithKeyboard(token: string, chatId: number, text: string, keyboard: any[]) {
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          reply_markup: { inline_keyboard: keyboard }
-        })
-      });
-      return await res.json();
-    } catch (err) {
-      console.error("Error sending TG message keyboard:", err);
-    }
-  }
-
-  async function deleteTelegramMessage(token: string, chatId: number, messageId: number) {
-    try {
-      await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, message_id: messageId })
-      });
-    } catch (err) {
-      console.error("Error deleting TG msg:", err);
-    }
-  }
 
   // Gemini image and prompt classifier
   async function analyzeImageWithGemini(base64Data: string, mimeType: string, userCaption: string) {
@@ -493,7 +776,8 @@ async function startServer() {
         Perform an EXTREMELY DEEP AND DETAILED VISUAL ANALYSIS of the item in the photo to classify it perfectly.
         
         Detailed Classification Instructions:
-        1. Classify the item from the photo and generate a clean, descriptive catalog name starting with "SGB // " and in English upper-case (e.g., "SGB // COLD HOODIE ZIP", "SGB // ABYSS LONGSLEEVE", "SGB // CANVAS CHRONO JOGGERS").
+        1. Classify the item from the photo and generate a clean, descriptive catalog name strictly in Ukrainian, in lowercase (e.g., "буткат джинси сині", "топік сірий в смужку", "оверсайз зіп-худі чорне", "замшеві кеди чорні на платформі").
+           - Under no circumstances use English upper-case or "SGB // " prefixes for the name field. It MUST be purely in lowercase, natural, human-crafted Ukrainian language based on the item's colors, fit, and style.
         2. Write an EXTREMELY DRY, SIMPLE AND SHORT physical description of the garment in Ukrainian (strictly maximum 1-2 short sentences / 10 words maximum).
            - Do NOT include any technical lists, bullet points, raw specifications, fabrics density, stitching types, or parameters inside the description. Keep it extremely plain.
            - Examples of acceptable descriptions: "Буткат джинси", "Оверсайз зіп-худі чорного кольору", "Демісезонна куртка з хутряним коміром", "Ребристий трикотажний лонгслів".
@@ -584,11 +868,11 @@ async function startServer() {
       category = "accessories";
     }
     
-    let name = "SGB // OVERSIZE COLD ZIP";
-    if (category === "bottom") name = "SGB // CARGO CANVAS SHIELD";
-    else if (category === "top") name = "SGB // COTTON HEAVY LONGSLEEVE";
-    else if (category === "shoes") name = "SGB // SUEDE CHELSEA PLATFORM";
-    else if (category === "accessories") name = "SGB // TACTICAL NYLON BELT";
+    let name = "зіп-худі чорне оверсайз";
+    if (category === "bottom") name = "буткат джинси сині";
+    else if (category === "top") name = "топік сірий в смужку";
+    else if (category === "shoes") name = "черевики замшеві чорні";
+    else if (category === "accessories") name = "тактичний ремінь нейлоновий";
 
     const descTemplates = [
       "Вільний силует, щільна бавовна.",
@@ -610,388 +894,7 @@ async function startServer() {
     };
   }
 
-  async function startTelegramPoller(token: string) {
-    if (tgPollerActive) {
-      tgPollerActive = false; // signals previous poller to stop
-      await new Promise(r => setTimeout(r, 1000));
-    }
-    
-    tgCurrentToken = token;
-    tgPollerActive = true;
-    console.log(`📡 SGB MANAGER // Telegram poller initialized for Bot [${token.substring(0, 10)}...]`);
-    
-    // Non-blocking loop
-    (async () => {
-      while (tgPollerActive && tgCurrentToken === token) {
-        try {
-          const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?offset=${tgLastUpdateId + 1}&timeout=8`);
-          if (!res.ok) {
-            await new Promise(r => setTimeout(r, 6000));
-            continue;
-          }
-          const body = await res.json();
-          if (!body.ok) {
-            await new Promise(r => setTimeout(r, 6000));
-            continue;
-          }
-          
-          for (const update of body.result) {
-            tgLastUpdateId = Math.max(tgLastUpdateId, update.update_id);
-            
-            // Handle Message Upload
-            if (update.message) {
-              const msg = update.message;
-              const chatId = msg.chat.id;
-              
-              // Dynamically track and save admin's chat ID for direct statistics/alerts!
-              if (dbObj.telegramConfig && dbObj.telegramConfig.adminChatId !== chatId) {
-                dbObj.telegramConfig.adminChatId = chatId;
-                writeDB(dbObj);
-              }
-              
-              if (msg.text && msg.text.startsWith("/start")) {
-                await sendTelegramMessage(token, chatId, 
-                  "SGB Catalog Gateway\n\n" +
-                  "Upload a clothing photo.\n" +
-                  "Gemini AI will automatically:\n" +
-                  "1. Classify the item and generate a name starting with SGB //\n" +
-                  "2. Write a dry, short physical description\n" +
-                  "3. Create a product draft\n\n" +
-                  "Send a number in the chat to set a custom price."
-                );
-              } else if (msg.photo && msg.photo.length > 0) {
-                // Photo processing!
-                const highestResPhoto = msg.photo[msg.photo.length - 1];
-                const fileId = highestResPhoto.file_id;
-                const caption = msg.caption || "";
-                
-                // Send pending tag
-                const waitMsg = await sendTelegramMessage(token, chatId, "Scanning item. Please wait.");
-                
-                try {
-                  // Get file info and download
-                  const fileInfoRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${fileId}`);
-                  const fileInfo = await fileInfoRes.json();
-                  if (fileInfo.ok) {
-                    const filePath = fileInfo.result.file_path;
-                    const downloadRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
-                    const arrayBuff = await downloadRes.arrayBuffer();
-                    const b64 = Buffer.from(arrayBuff).toString("base64");
-                    const mimeType = filePath.endsWith(".png") ? "image/png" : filePath.endsWith(".webp") ? "image/webp" : "image/jpeg";
-                    
-                    const analysis = await analyzeImageWithGemini(b64, mimeType, caption);
-                    
-                    // Parse custom price from caption if specified by the user
-                    let finalPrice = Number(analysis.price) || 2800;
-                    const captionPriceMatch = caption.toLowerCase().match(/(\d+)/);
-                    if (captionPriceMatch) {
-                      finalPrice = Number(captionPriceMatch[1]);
-                    }
 
-                    // Create beautiful draft product with integrated base64
-                    const draftId = "draft-" + Date.now();
-                    const newDraft = {
-                      id: draftId,
-                      telegramChatId: chatId,
-                      fileId,
-                      name: analysis.name,
-                      description: analysis.description,
-                      price: finalPrice,
-                      category: analysis.category,
-                      sizes: analysis.sizes,
-                      tags: analysis.tags,
-                      imageUrl: `data:${mimeType};base64,${b64}`,
-                      createdAt: new Date().toLocaleDateString("uk-UA") + " " + new Date().toLocaleTimeString("uk-UA")
-                    };
-                    
-                    // Push to Database safely
-                    const db = readDB();
-                    db.telegramDrafts = db.telegramDrafts || [];
-                    db.telegramDrafts.unshift(newDraft);
-                    writeDB(db);
-                    
-                    // Delete processing msg
-                    if (waitMsg && waitMsg.result) {
-                      await deleteTelegramMessage(token, chatId, waitMsg.result.message_id);
-                    }
-                    
-                    // Send confirmation block
-                    await sendTelegramMessageWithKeyboard(token, chatId,
-                      `Draft created.\n\n` +
-                      `Name: ${analysis.name}\n` +
-                      `Price: ${finalPrice} UAH\n` +
-                      `Category: ${analysis.category.toUpperCase()}\n` +
-                      `Sizes: ${analysis.sizes.join(", ")}\n\n` +
-                      `Description:\n${analysis.description}\n\n` +
-                      `Send a number to change price, or choose an option:`,
-                      [
-                        [
-                          { text: "PUBLISH", callback_data: `pub_${draftId}` }
-                        ],
-                        [
-                          { text: "SET PRICE", callback_data: `askprice_${draftId}` },
-                          { text: "DELETE DRAFT", callback_data: `del_${draftId}` }
-                        ]
-                      ]
-                    );
-                  } else {
-                    await sendTelegramMessage(token, chatId, "Error downloading file from Telegram: " + (fileInfo.description || "Unknown"));
-                  }
-                } catch (imgErr) {
-                  console.error("Error analyzing telegram photo inside poller:", imgErr);
-                  await sendTelegramMessage(token, chatId, "Error analyzing photo via Gemini AI.");
-                }
-              } else if (msg.text) {
-                // If the user typed a text message that represents a number (setting custom price manually!)
-                const textTrim = msg.text.trim();
-                const matchedNum = textTrim.match(/^(\d+)$/);
-                if (matchedNum) {
-                  const inputPrice = Number(matchedNum[1]);
-                  const db = readDB();
-                  db.telegramDrafts = db.telegramDrafts || [];
-                  // Find latest draft for this user
-                  const userDraft = db.telegramDrafts.find((d: any) => d.telegramChatId === chatId);
-                  if (userDraft) {
-                    userDraft.price = inputPrice;
-                    writeDB(db);
-                    
-                    await sendTelegramMessageWithKeyboard(token, chatId,
-                      `Price changed to ${inputPrice} UAH.\n\n` +
-                      `Name: ${userDraft.name}\n` +
-                      `Price: ${userDraft.price} UAH\n` +
-                      `Category: ${userDraft.category.toUpperCase()}\n` +
-                      `Sizes: ${userDraft.sizes.join(", ")}\n\n` +
-                      `Choose an action:`,
-                      [
-                        [
-                          { text: "PUBLISH", callback_data: `pub_${userDraft.id}` }
-                        ],
-                        [
-                          { text: "SET PRICE", callback_data: `askprice_${userDraft.id}` },
-                          { text: "DELETE DRAFT", callback_data: `del_${userDraft.id}` }
-                        ]
-                      ]
-                    );
-                  } else {
-                    await sendTelegramMessage(token, chatId, "No draft found. Please upload a photo first.");
-                  }
-                }
-              }
-            }
-            
-            // Handle Inline Button callback queries
-            if (update.callback_query) {
-              const cq = update.callback_query;
-              const cqChatId = cq.message.chat.id;
-              const cqMsgId = cq.message.message_id;
-              const cqData = cq.data;
-              const cqId = cq.id;
-              
-              // Answer right away
-              await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ callback_query_id: cqId })
-              });
-              
-              const db = readDB();
-              db.telegramDrafts = db.telegramDrafts || [];
-              
-              if (cqData.startsWith("pub_")) {
-                const dId = cqData.replace("pub_", "");
-                const idxDraft = db.telegramDrafts.findIndex((d: any) => d.id === dId);
-                if (idxDraft !== -1) {
-                  const draft = db.telegramDrafts[idxDraft];
-                  
-                  let draftImgUrl = draft.imageUrl;
-                  if (draftImgUrl && (draftImgUrl.includes("/goods/") || draftImgUrl.includes("/src/goods/") || draftImgUrl.includes("goods/"))) {
-                    moveGoodsFileToProcessed(draftImgUrl);
-                    const fn = path.basename(draftImgUrl.split('?')[0]);
-                    draftImgUrl = `/goods_processed/${fn}`;
-                  }
-                  
-                  const targetProduct = {
-                    id: "prod-" + Date.now(),
-                    name: draft.name.toUpperCase(),
-                    description: draft.description,
-                    price: draft.price,
-                    image: draftImgUrl || draft.category || "outerwear",
-                    telegramImage: draftImgUrl || `/api/telegram-image?file_id=${draft.fileId}`,
-                    category: draft.category,
-                    sizes: draft.sizes,
-                    tags: draft.tags,
-                    stock: 12,
-                    riddickRating: "TG_BOT_CLASSIFIED",
-                    mannequinYOffset: 15,
-                    mannequinScale: 1.0
-                  };
-                  
-                  db.products.push(targetProduct);
-                  db.telegramDrafts.splice(idxDraft, 1);
-                  writeDB(db);
-                  
-                  await deleteTelegramMessage(token, cqChatId, cqMsgId);
-                  await sendTelegramMessage(token, cqChatId, `Published. Product "${targetProduct.name}" is now live on the website.`);
-                }
-              } else if (cqData.startsWith("del_")) {
-                const dId = cqData.replace("del_", "");
-                db.telegramDrafts = db.telegramDrafts.filter((d: any) => d.id !== dId);
-                writeDB(db);
-                
-                await deleteTelegramMessage(token, cqChatId, cqMsgId);
-                await sendTelegramMessage(token, cqChatId, `Draft deleted.`);
-              } else if (cqData.startsWith("askprice_")) {
-                const dId = cqData.replace("askprice_", "");
-                const draft = db.telegramDrafts.find((d: any) => d.id === dId);
-                if (draft) {
-                  await sendTelegramMessageWithKeyboard(token, cqChatId,
-                    `Select price or enter a number in the chat:`,
-                    [
-                      [
-                        { text: "1200 UAH", callback_data: `setprice_${dId}_1200` },
-                        { text: "1800 UAH", callback_data: `setprice_${dId}_1800` },
-                        { text: "2400 UAH", callback_data: `setprice_${dId}_2400` }
-                      ],
-                      [
-                        { text: "3000 UAH", callback_data: `setprice_${dId}_3000` },
-                        { text: "3600 UAH", callback_data: `setprice_${dId}_3600` },
-                        { text: "4500 UAH", callback_data: `setprice_${dId}_4500` }
-                      ],
-                      [
-                        { text: "Back", callback_data: `back_${dId}` }
-                      ]
-                    ]
-                  );
-                }
-              } else if (cqData.startsWith("setprice_")) {
-                const parts = cqData.replace("setprice_", "").split("_");
-                const dId = parts[0];
-                const amount = Number(parts[1]);
-                
-                const draft = db.telegramDrafts.find((d: any) => d.id === dId);
-                if (draft) {
-                  draft.price = amount;
-                  writeDB(db);
-                  
-                  await deleteTelegramMessage(token, cqChatId, cqMsgId);
-                  await sendTelegramMessageWithKeyboard(token, cqChatId,
-                    `Price changed to ${amount} UAH.\n\n` +
-                    `Name: ${draft.name}\n` +
-                    `Price: ${draft.price} UAH\n` +
-                    `Category: ${draft.category.toUpperCase()}\n` +
-                    `Sizes: ${draft.sizes.join(", ")}\n\n` +
-                    `Choose an action:`,
-                    [
-                      [
-                        { text: "PUBLISH", callback_data: `pub_${dId}` }
-                      ],
-                      [
-                        { text: "SET PRICE", callback_data: `askprice_${dId}` },
-                        { text: "DELETE DRAFT", callback_data: `del_${dId}` }
-                      ]
-                    ]
-                  );
-                }
-              } else if (cqData.startsWith("back_")) {
-                const dId = cqData.replace("back_", "");
-                const draft = db.telegramDrafts.find((d: any) => d.id === dId);
-                if (draft) {
-                  await deleteTelegramMessage(token, cqChatId, cqMsgId);
-                  await sendTelegramMessageWithKeyboard(token, cqChatId,
-                    `Draft details.\n\n` +
-                    `Name: ${draft.name}\n` +
-                    `Price: ${draft.price} UAH\n` +
-                    `Category: ${draft.category.toUpperCase()}\n` +
-                    `Sizes: ${draft.sizes.join(", ")}\n\n` +
-                    `Description:\n${draft.description}\n\n` +
-                    `Choose an action:`,
-                    [
-                      [
-                        { text: "PUBLISH", callback_data: `pub_${dId}` }
-                      ],
-                      [
-                        { text: "SET PRICE", callback_data: `askprice_${dId}` },
-                        { text: "DELETE DRAFT", callback_data: `del_${dId}` }
-                      ]
-                    ]
-                  );
-                }
-              }
-            }
-          }
-        } catch (pollErr) {
-          console.error("Poller tick err:", pollErr);
-          await new Promise(r => setTimeout(r, 6000));
-        }
-      }
-    })();
-  }
-
-  // Auto-boot Telegram Bot if setup
-  if (dbObj.telegramConfig?.token && dbObj.telegramConfig?.connected) {
-    startTelegramPoller(dbObj.telegramConfig.token).catch(err => {
-      console.error("Failed to start boot TG poller:", err);
-    });
-  } else if (process.env.TELEGRAM_BOT_TOKEN) {
-    dbObj.telegramConfig = { token: process.env.TELEGRAM_BOT_TOKEN, connected: true };
-    writeDB(dbObj);
-    startTelegramPoller(process.env.TELEGRAM_BOT_TOKEN).catch(err => {
-      console.error("Failed to start boot env TG poller:", err);
-    });
-  }
-
-  // API Endpoints: Telegram Bot & Custom Configurations
-  app.get("/api/telegram-config", (req, res) => {
-    res.json(dbObj.telegramConfig || { token: "", connected: false });
-  });
-
-  app.post("/api/telegram-config", (req, res) => {
-    const { token, connected } = req.body;
-    dbObj.telegramConfig = { token: token || "", connected: !!connected };
-    writeDB(dbObj);
-
-    if (connected && token) {
-      startTelegramPoller(token).catch(err => console.error("Error starting TG bot poller dynamically:", err));
-    } else {
-      tgPollerActive = false; // signals loop to exit
-    }
-    res.json(dbObj.telegramConfig);
-  });
-
-  app.post("/api/telegram-config/reset", (req, res) => {
-    tgPollerActive = false;
-    tgCurrentToken = "";
-    dbObj.telegramConfig = { token: "", connected: false };
-    dbObj.telegramDrafts = []; // Clean start wipes out drafts inbox as well as requested!
-    writeDB(dbObj);
-    res.json({ success: true, token: "", connected: false });
-  });
-
-  app.post("/api/telegram-config/test", async (req, res) => {
-    const config = dbObj.telegramConfig;
-    if (!config || !config.token) {
-      return res.status(400).json({ success: false, error: "Токен не встановлено в адмін-панелі." });
-    }
-    if (!config.adminChatId) {
-      return res.status(400).json({ 
-        success: false, 
-        error: "ID адміністратора не знайдено! Напишіть будь-ласка у вашого бота у Telegram '/start', щоб зареєструватись." 
-      });
-    }
-
-    try {
-      const tgRes = await sendTelegramMessage(config.token, config.adminChatId, "⚡ SOUND CHECK");
-      if (tgRes && tgRes.ok) {
-        return res.json({ success: true });
-      } else {
-        const errorDesc = tgRes?.description || "Помилка відправки Telegram";
-        return res.status(500).json({ success: false, error: `${errorDesc}. Перевірте токен або запустіть бота.` });
-      }
-    } catch (e: any) {
-      console.error(e);
-      return res.status(500).json({ success: false, error: e.message || "Помилка підключення до Telegram" });
-    }
-  });
 
   app.post("/api/telegram-drafts/:id/price", (req, res) => {
     const { id } = req.params;
@@ -1009,7 +912,7 @@ async function startServer() {
 
   app.post("/api/process-goods", async (req, res) => {
     try {
-      const goodsDir = path.join(process.cwd(), "src/goods");
+      const goodsDir = path.join(process.cwd(), "public/goods");
       if (!fs.existsSync(goodsDir)) {
         fs.mkdirSync(goodsDir, { recursive: true });
         return res.json({ message: "Created empty goods dir. No files to process.", processedCount: 0, drafts: [] });
@@ -1021,7 +924,7 @@ async function startServer() {
       });
 
       if (files.length === 0) {
-        return res.json({ message: "No static files found in src/goods path.", processedCount: 0, drafts: [] });
+        return res.json({ message: "No static files found in public/goods path.", processedCount: 0, drafts: [] });
       }
 
       dbObj.telegramDrafts = dbObj.telegramDrafts || [];
@@ -1069,16 +972,16 @@ async function startServer() {
         // High-quality gothic Y2K fallback generators for 0-byte placeholders or failed states
         if (!parsed) {
           const fallbackNames = [
-            "SGB // ZIP-UP HOODIE VAMPIRE FRESCO",
-            "SGB // RIPPED DENIM DESTROYER",
-            "SGB // COLD SHOULDER SHEER TOP",
-            "SGB // O-RING CHAINS HARNESS ACCESSORY",
-            "SGB // PLATFORM DEMONIA BOOTS",
-            "SGB // CYBERPUNK HELLRAISER PARKA",
-            "SGB // SACRED SYMBOLS SHIELD JACKET",
-            "SGB // OBLIVION SLIT WIDE PANTS",
-            "SGB // OVERSIZED GRAPHIC HEAVY TEE",
-            "SGB // ENIGMATIC KNIT GOTH SWEATER"
+            "зіп-худі чорне оверсайз",
+            "рвані джинси дестроєр",
+            "сітчастий лонгслів чорний",
+            "готична портупея з кільцями",
+            "кеди масивні чорні",
+            "зимовий бомбер оверсайз",
+            "тактична куртка вітровка",
+            "широкі штани карго",
+            "оверсайз футболка з принтом",
+            "в'язаний светр дистрес"
           ];
 
           const fallbackDescriptions = [
@@ -1100,19 +1003,24 @@ async function startServer() {
           parsed = { name, description, price, category, sizes, tags };
         }
 
-        // Convert to base64 immediately for persistence
+        // Convert to storage URL immediately for persistence
         let base64Image = `/goods/${file}`;
         try {
           const fileContent = fs.readFileSync(filePath);
           const fileMime = file.endsWith(".png") ? "image/png" : file.endsWith(".webp") ? "image/webp" : "image/jpeg";
-          base64Image = `data:${fileMime};base64,${fileContent.toString("base64")}`;
+          const storageUrl = await uploadToStorage(fileContent, `imported_${Date.now()}_${file}`, fileMime);
+          if (storageUrl) {
+            base64Image = storageUrl;
+          } else {
+            base64Image = `data:${fileMime};base64,${fileContent.toString("base64")}`;
+          }
         } catch (e) {
           console.error(`Error encoding image during folder import: ${file}`, e);
         }
 
         const newDraft = {
           id: "draft-imported-" + Date.now() + "-" + fileHash,
-          name: (parsed.name || "SGB // UNTITLED PIECE").toUpperCase(),
+          name: (parsed.name || "Невідомий виріб").toUpperCase(),
           description: parsed.description || "Концептуальний виріб альтернативного стилю SGB SECUM.",
           price: Number(parsed.price) || 2800,
           imageUrl: base64Image,
@@ -1127,8 +1035,8 @@ async function startServer() {
         dbObj.telegramDrafts.unshift(newDraft);
         newlyProcessed.push(newDraft);
 
-        // Physically transfer processed photo out of src/goods to src/goods_processed
-        const destDir = path.join(process.cwd(), "src/goods_processed");
+        // Physically transfer processed photo out of public/goods to public/goods_processed
+        const destDir = path.join(process.cwd(), "public/goods_processed");
         if (!fs.existsSync(destDir)) {
           fs.mkdirSync(destDir, { recursive: true });
         }
@@ -1158,6 +1066,94 @@ async function startServer() {
     }
   });
 
+  app.post("/api/upload-bulk-drafts", async (req, res) => {
+    try {
+      const { images } = req.body;
+      if (!images || !Array.isArray(images) || images.length === 0) {
+        return res.status(400).json({ error: "Немає зображень для завантаження." });
+      }
+
+      dbObj.telegramDrafts = dbObj.telegramDrafts || [];
+      const newlyProcessed: any[] = [];
+
+      for (let i = 0; i < images.length; i++) {
+        const item = images[i];
+        const base64 = item.base64;
+        if (!base64) continue;
+
+        let mimeType = "image/jpeg";
+        if (base64.startsWith("data:")) {
+          const match = base64.match(/^data:([^;]+);base64,/);
+          if (match) {
+            mimeType = match[1];
+          }
+        }
+        const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, "");
+
+        let parsed: any = null;
+        if (ai && process.env.GEMINI_API_KEY) {
+          try {
+            // Slight delay to prevent immediate 429 rate limit
+            if (i > 0) {
+              await new Promise(r => setTimeout(r, 1200));
+            }
+            parsed = await analyzeImageWithGemini(cleanBase64, mimeType, "Завантажено користувачем через bulk drag'n'drop.");
+          } catch (gemErr) {
+            console.error("Gemini bulk element failed:", gemErr);
+          }
+        }
+
+        if (!parsed) {
+          parsed = getFallbackAIGeneratedProduct("Завантажено користувачем " + (item.name || "bulk"));
+        }
+
+        let finalImageUrl = base64;
+        try {
+          const match = base64.match(/^data:([^;]+);base64,/);
+          const mime = match ? match[1] : "image/jpeg";
+          const ext = mime.split("/")[1] || "jpg";
+          const filename = `bulk_upload_${Date.now()}_${i}.${ext}`;
+          const url = await uploadToStorage(base64, filename, mime);
+          if (url) {
+            finalImageUrl = url;
+          }
+        } catch (e) {
+          console.error("Failed to upload bulk item to storage", e);
+        }
+
+        const newDraft = {
+          id: "draft-bulk-" + Date.now() + "-" + i,
+          telegramChatId: 7777,
+          fileId: "bulk-file-" + Date.now() + "-" + i,
+          name: (parsed.name || "Невідомий виріб").toUpperCase(),
+          description: parsed.description || "Річ без опису",
+          price: Number(parsed.price) || 2800,
+          category: parsed.category || "outerwear",
+          imageUrl: finalImageUrl,
+          sizes: parsed.sizes && Array.isArray(parsed.sizes) ? parsed.sizes : ["S", "M", "L", "XL"],
+          tags: parsed.tags && Array.isArray(parsed.tags) ? parsed.tags : ["secum-bulk"],
+          simulated: true,
+          createdAt: new Date().toISOString()
+        };
+
+        dbObj.telegramDrafts.unshift(newDraft);
+        newlyProcessed.push(newDraft);
+      }
+
+      writeDB(dbObj);
+
+      res.status(200).json({
+        success: true,
+        message: `Успішно завантажено та оброблено за допомогою ШІ ${newlyProcessed.length} товарів!`,
+        drafts: newlyProcessed
+      });
+
+    } catch (err: any) {
+      console.error("General error in bulk-upload-drafts:", err);
+      res.status(500).json({ error: err.message || "Bulk upload error" });
+    }
+  });
+
   app.get("/api/telegram-drafts", (req, res) => {
     res.json(dbObj.telegramDrafts || []);
   });
@@ -1184,9 +1180,19 @@ async function startServer() {
       const analysis = await analyzeImageWithGemini(targetBase64, mimeType, caption || "");
       
       const draftId = "draft-" + Date.now();
-      const mockImageUrl = base64 && base64 !== "MOCK_BASE64" 
-        ? base64 
-        : `/src/assets/images/gothic_vampire_fresco_1781371444695.jpg`; // beautiful gothic template placeholder
+      let finalImageUrl = `/src/assets/images/gothic_vampire_fresco_1781371444695.jpg`;
+      if (base64 && base64 !== "MOCK_BASE64") {
+        const match = base64.match(/^data:([^;]+);base64,/);
+        const mime = match ? match[1] : "image/jpeg";
+        const ext = mime.split("/")[1] || "jpg";
+        const filename = `draft_simulate_${Date.now()}.${ext}`;
+        const url = await uploadToStorage(base64, filename, mime);
+        if (url) {
+          finalImageUrl = url;
+        } else {
+          finalImageUrl = base64;
+        }
+      }
         
       const newDraft = {
         id: draftId,
@@ -1198,7 +1204,7 @@ async function startServer() {
         category: analysis.category || "outerwear",
         sizes: analysis.sizes || ["S", "M", "L", "XL"],
         tags: analysis.tags || ["alt"],
-        imageUrl: mockImageUrl,
+        imageUrl: finalImageUrl,
         createdAt: new Date().toLocaleDateString("uk-UA") + " " + new Date().toLocaleTimeString("uk-UA"),
         simulated: true
       };
@@ -1226,7 +1232,7 @@ async function startServer() {
     const draft = dbObj.telegramDrafts[draftIndex];
 
     let draftImgUrl = draft.imageUrl;
-    if (draftImgUrl && (draftImgUrl.includes("/goods/") || draftImgUrl.includes("/src/goods/") || draftImgUrl.includes("goods/"))) {
+    if (draftImgUrl && (draftImgUrl.includes("/goods/") || draftImgUrl.includes("/src/goods/") || draftImgUrl.includes("/public/goods/") || draftImgUrl.includes("goods/"))) {
       moveGoodsFileToProcessed(draftImgUrl);
       const fn = path.basename(draftImgUrl.split('?')[0]);
       draftImgUrl = `/goods_processed/${fn}`;
@@ -1234,7 +1240,7 @@ async function startServer() {
 
     const finalProduct = {
       id: "prod-" + Date.now(),
-      name: (name || draft.name).toUpperCase(),
+      name: (name || draft.name),
       description: description || draft.description,
       price: Number(price || draft.price),
       image: draftImgUrl || category || draft.category || "outerwear",
@@ -1255,52 +1261,37 @@ async function startServer() {
     res.status(201).json(finalProduct);
   });
 
-  app.get("/api/telegram-image", async (req, res) => {
-    const token = dbObj.telegramConfig?.token || process.env.TELEGRAM_BOT_TOKEN;
-    if (!token) return res.status(400).send("No dynamic or env Telegram Token specified.");
-    const fileId = req.query.file_id?.toString();
-    if (!fileId) return res.status(400).send("No file_id");
-    try {
-      const fileRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${fileId}`);
-      if (!fileRes.ok) return res.status(404).send("Telegram file fetch failure.");
-      const fileData = await fileRes.json();
-      if (!fileData.ok) return res.status(404).send("File id is invalid on Telegram.");
-      const filePath = fileData.result.file_path;
-      
-      const imgRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
-      const arrayBuffer = await imgRes.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-      
-      const ext = path.extname(filePath).toLowerCase();
-      let contentType = "image/jpeg";
-      if (ext === ".png") contentType = "image/png";
-      else if (ext === ".webp") contentType = "image/webp";
-      
-      res.setHeader("Content-Type", contentType);
-      res.send(buffer);
-    } catch (err) {
-      console.error("Error fetching proxy telegram image:", err);
-      res.status(500).send("Internal server error proxying photo");
-    }
-  });
+
 
   // API Endpoints: Products
   app.get("/api/products", (req, res) => {
     res.json(dbObj.products);
   });
 
-  app.post("/api/products", (req, res) => {
+  app.post("/api/products", async (req, res) => {
     const { name, description, price, category, sizes, tags, stock, riddickRating, image } = req.body;
     if (!name || !price || !category) {
       return res.status(400).json({ error: "Missing required fields" });
     }
 
+    let finalImageUrl = image || category || "outerwear";
+    if (image && image.startsWith("data:")) {
+      const match = image.match(/^data:([^;]+);base64,/);
+      const mime = match ? match[1] : "image/jpeg";
+      const ext = mime.split("/")[1] || "jpg";
+      const filename = `product_${Date.now()}.${ext}`;
+      const url = await uploadToStorage(image, filename, mime);
+      if (url) {
+        finalImageUrl = url;
+      }
+    }
+
     const newProduct = {
       id: "prod-" + Date.now(),
-      name: name.toUpperCase(),
+      name: name,
       description: description || "",
       price: Number(price),
-      image: image || category || "outerwear",
+      image: finalImageUrl,
       category,
       sizes: sizes && Array.isArray(sizes) ? sizes : ["OS"],
       tags: tags && Array.isArray(tags) ? tags : ["alt"],
@@ -1313,6 +1304,55 @@ async function startServer() {
     dbObj.products.push(newProduct);
     writeDB(dbObj);
     res.status(201).json(newProduct);
+  });
+
+  app.post("/api/products/import-bulk", async (req, res) => {
+    const { products } = req.body;
+    if (!products || !Array.isArray(products)) {
+      return res.status(400).json({ error: "Missing products array" });
+    }
+
+    const importedProducts = [];
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      let finalImageUrl = p.image || p.category || "outerwear";
+      
+      if (p.image && p.image.startsWith("data:")) {
+        try {
+          const match = p.image.match(/^data:([^;]+);base64,/);
+          const mime = match ? match[1] : "image/jpeg";
+          const ext = mime.split("/")[1] || "jpg";
+          const filename = `product_imported_${Date.now()}_${i}.${ext}`;
+          const url = await uploadToStorage(p.image, filename, mime);
+          if (url) {
+            finalImageUrl = url;
+          }
+        } catch (e) {
+          console.error("Failed uploading bulk image:", e);
+        }
+      }
+
+      const newProduct = {
+        id: "prod-" + (Date.now() + i),
+        name: p.name || `Imported Item ${i + 1}`,
+        description: p.description || "",
+        price: Number(p.price) || 0,
+        image: finalImageUrl,
+        category: p.category || "top",
+        sizes: p.sizes && Array.isArray(p.sizes) ? p.sizes : ["S", "M", "L", "XL"],
+        tags: p.tags && Array.isArray(p.tags) ? p.tags : ["imported"],
+        stock: Number(p.stock) || 12,
+        riddickRating: p.riddickRating || "STREET_PROOF",
+        mannequinYOffset: 15,
+        mannequinScale: 1.0
+      };
+
+      dbObj.products.push(newProduct);
+      importedProducts.push(newProduct);
+    }
+
+    writeDB(dbObj);
+    res.status(201).json(importedProducts);
   });
 
   app.post("/api/products/analyze-image", async (req, res) => {
@@ -1359,35 +1399,17 @@ async function startServer() {
 
   // Track product viewing with Visitor ID details
   app.post("/api/track/view-product", (req, res) => {
-    const { visitorNum, productId, productName, price } = req.body;
-    const config = dbObj.telegramConfig;
-    if (config?.token && config?.adminChatId) {
-      const msg = `👀 Покупець №${visitorNum || "Гість"} переглядає товар:\n👉 ${productName || "Невідомий товар"} (${price || "?"} UAH)\nID: ${productId || "немає"}`;
-      sendTelegramMessage(config.token, config.adminChatId, msg).catch(err => {
-        console.error("Failed to send TG view notification:", err);
-      });
-    }
+    const { visitorNum, productName, price } = req.body;
+    const trackingMsg = `Захід №${visitorNum || 'unknown'}: Перегляд товару "${productName}" (${price} UAH)`;
+    sendTelegramNotification(trackingMsg);
     res.json({ success: true });
   });
 
   // Track category viewing with Visitor ID details
   app.post("/api/track/view-category", (req, res) => {
     const { visitorNum, category } = req.body;
-    let categoryNameUa = category || "all";
-    if (category === "all") categoryNameUa = "Всі товари (ALL)";
-    else if (category === "outerwear") categoryNameUa = "Верхній одяг (OUTERWEAR)";
-    else if (category === "top") categoryNameUa = "Топи/Худі (TOP)";
-    else if (category === "bottom") categoryNameUa = "Штани/Карго (BOTTOM)";
-    else if (category === "shoes") categoryNameUa = "Взуття (SHOES)";
-    else if (category === "accessories") categoryNameUa = "Аксесуари (ACCESSORIES)";
-
-    const config = dbObj.telegramConfig;
-    if (config?.token && config?.adminChatId) {
-      const msg = `📂 Покупець №${visitorNum || "Гість"} переглядає категорію:\n👉 ${categoryNameUa.toUpperCase()}`;
-      sendTelegramMessage(config.token, config.adminChatId, msg).catch(err => {
-        console.error("Failed to send TG category view notification:", err);
-      });
-    }
+    const trackingMsg = `Захід №${visitorNum || 'unknown'}: Перегляд категорії "${category}"`;
+    sendTelegramNotification(trackingMsg);
     res.json({ success: true });
   });
 
@@ -1434,23 +1456,48 @@ async function startServer() {
     dbObj.orders.unshift(newOrder);
     writeDB(dbObj);
 
-    // Dry Telegram notification
-    const config = dbObj.telegramConfig;
-    if (config?.token && config?.adminChatId) {
-      const itemsStr = items.map((it: any) => `${it.product?.name || it.name || 'APPAREL'} (${it.size || 'OS'}) x${it.quantity}`).join('\n');
-      const orderMessage = `New Order: ${orderNumber}
-Name: ${customer.name || 'Guest'}
-Phone: ${customer.phone || 'None'}
-TG: ${customer.telegram || 'None'}
-Address: ${customer.city || ''}, ${customer.branch || ''}
-Items:
-${itemsStr}
-Total: ${totalPrice} UAH`;
-      
-      sendTelegramMessage(config.token, config.adminChatId, orderMessage).catch(err => {
-        console.error("Order notification transmission failure:", err);
-      });
+    // Send dry, concise order notification to Telegram Bot
+    const deliveryLabels: Record<string, string> = {
+      nova_poshta_office: "Нова Пошта (Відділення)",
+      nova_poshta_locker: "Нова Пошта (Поштомат)",
+      ukrposhta: "Укрпошта",
+      self_pickup: "Самовивіз"
+    };
+
+    const paymentLabels: Record<string, string> = {
+      card_online: "Картка онлайн",
+      cash_on_delivery: "Накладений платіж",
+      crypto_ton: "Криптовалюта (TON)"
+    };
+
+    let orderMsg = `📦 ЗАМОВЛЕННЯ ${orderNumber}\n\n`;
+    orderMsg += `Ім'я: ${customer.fullName || ""}\n`;
+    orderMsg += `Телефон: ${customer.phone || ""}\n`;
+    if (customer.email) orderMsg += `Email: ${customer.email}\n`;
+    if (customer.telegram) orderMsg += `Telegram: ${customer.telegram}\n`;
+    
+    if (customer.deliveryMethod !== "self_pickup") {
+      if (customer.region) orderMsg += `Область: ${customer.region}\n`;
+      orderMsg += `Місто: ${customer.city || ""}\n`;
+      if (customer.postalCode) orderMsg += `Індекс: ${customer.postalCode}\n`;
     }
+    
+    orderMsg += `Доставка: ${deliveryLabels[customer.deliveryMethod] || customer.deliveryMethod}\n`;
+    if (customer.addressDetails) {
+      orderMsg += `Адреса/Відділення: ${customer.addressDetails}\n`;
+    }
+    
+    orderMsg += `Оплата: ${paymentLabels[customer.paymentMethod] || customer.paymentMethod}\n\n`;
+    
+    orderMsg += `Товари:\n`;
+    items.forEach((it: any) => {
+      orderMsg += `- ${it.productName} [${it.size}] x${it.quantity} (${it.price} UAH)\n`;
+    });
+    
+    orderMsg += `\nДоставка: ${newOrder.shippingCost} UAH\n`;
+    orderMsg += `Сума: ${newOrder.totalPrice} UAH`;
+
+    sendTelegramNotification(orderMsg);
 
     res.status(201).json(newOrder);
   });

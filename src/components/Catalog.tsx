@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Product } from '../types';
-import { ShoppingCart, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { ShoppingCart, ArrowLeft } from 'lucide-react';
 import { Language, translations } from '../translations';
-import { motion, AnimatePresence } from 'motion/react';
 
 export const getProductImageUrl = (p: any): string => {
   if (p.image && (p.image.startsWith("data:") || p.image.startsWith("http") || p.image.startsWith("/"))) {
@@ -11,9 +10,24 @@ export const getProductImageUrl = (p: any): string => {
   if (p.telegramImage && (p.telegramImage.startsWith("data:") || p.telegramImage.startsWith("http") || p.telegramImage.startsWith("/"))) {
     return p.telegramImage;
   }
+  const cat = (p.category || "").toLowerCase();
   const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-  const index = (sum % 21) + 1;
-  return `/goods/photo_${index}_2026-06-14_22-08-07.jpg`;
+  let idx = 21;
+  if (cat.includes("bottom") || cat.includes("pant") || cat.includes("jean")) {
+    const pants = [3, 9];
+    idx = pants[sum % pants.length];
+  } else if (cat.includes("accessories") || cat.includes("accessory") || cat.includes("choker") || cat.includes("bag")) {
+    const accs = [5, 8, 21];
+    idx = accs[sum % accs.length];
+  } else if (cat.includes("shoes") || cat.includes("boot") || cat.includes("kick")) {
+    const shoes = [21, 3];
+    idx = shoes[sum % shoes.length];
+  } else {
+    // tops, outerwear, and list of generic fallback items
+    const tops = [4, 6, 7, 8];
+    idx = tops[sum % tops.length];
+  }
+  return `/goods/item_${idx}.jpg`;
 };
 
 interface CatalogProps {
@@ -75,7 +89,16 @@ export default function Catalog({
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [activeDiscountTooltip, setActiveDiscountTooltip] = useState<string | null>(null);
-  const [justAdded, setJustAdded] = useState<boolean>(false);
+  const [addedToCart, setAddedToCart] = useState<boolean>(false);
+
+  const handleAddToCartWithFeedback = () => {
+    if (!selectedProduct) return;
+    onAddToCart(selectedProduct, selectedSize);
+    setAddedToCart(true);
+    setTimeout(() => {
+      setAddedToCart(false);
+    }, 2500);
+  };
 
   const handleSelectProduct = (p: Product) => {
     setSelectedProduct(p);
@@ -153,6 +176,7 @@ export default function Catalog({
   useEffect(() => {
     if (selectedProduct) {
       setSelectedSize(selectedProduct.sizes[0] || 'M');
+      setAddedToCart(false);
     }
   }, [selectedProduct]);
 
@@ -224,6 +248,8 @@ export default function Catalog({
                   </div>
                 </div>
               </div>
+
+
             </div>
 
             {/* Spacious description */}
@@ -256,61 +282,16 @@ export default function Catalog({
             {/* Action buttons list */}
             <div className="flex flex-col sm:flex-row gap-3 pt-4 font-mono">
               <button
-                onClick={() => {
-                  const sizeToUse = selectedSize || selectedProduct.sizes[0] || 'UNI';
-                  onAddToCart(selectedProduct, sizeToUse);
-                  setJustAdded(true);
-                  setTimeout(() => setJustAdded(false), 3500);
-                }}
+                onClick={handleAddToCartWithFeedback}
                 className={`flex-1 py-4 px-6 text-xs font-extrabold tracking-widest uppercase transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md ${
-                  justAdded
-                    ? 'bg-green-600 text-white'
+                  addedToCart 
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600' 
                     : 'bg-white hover:bg-neutral-200 text-black'
                 }`}
               >
-                {justAdded ? (
-                  <>
-                    <CheckCircle2 size={13} className="text-white animate-bounce" />
-                    <span>
-                      {lang === 'en' && 'ADDED TO CART ✓'}
-                      {lang === 'ru' && 'ДОБАВЛЕНО В КОРЗИНУ ✓'}
-                      {lang === 'uk' && 'ДОДАНО В КОШИК ✓'}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <ShoppingCart size={13} />
-                    <span>{t('add_to_cart')}</span>
-                  </>
-                )}
+                <ShoppingCart size={13} /> {addedToCart ? 'ТОВАР ДОДАНО !' : t('add_to_cart')}
               </button>
             </div>
-
-            {/* NEAT POPUP NOTIFICATION AT THE TOP OF COMPONENT */}
-            <AnimatePresence>
-              {justAdded && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: -20 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: -20 }}
-                  className="fixed top-8 left-1/2 -translate-x-1/2 bg-black border border-green-500 rounded-none p-4 shadow-2xl z-50 flex items-center gap-4 max-w-sm w-[90%] font-mono animate-pulse"
-                >
-                  <div className="w-8 h-8 rounded-full bg-green-500/10 border border-green-500 flex items-center justify-center text-green-500 font-extrabold">
-                    ✓
-                  </div>
-                  <div className="flex-1 space-y-0.5 text-left">
-                    <span className="font-extrabold text-green-500 block text-[10px] tracking-widest">
-                      {lang === 'en' && 'ADDED TO SHOPPING CART'}
-                      {lang === 'ru' && 'УСПЕШНО ДОБАВЛЕНО В КОРЗИНУ'}
-                      {lang === 'uk' && 'ДОДАНО ДО ВАШОГО КОШИКА'}
-                    </span>
-                    <span className="text-zinc-200 block text-[11px] font-sans leading-tight">
-                      {selectedProduct.name} [{selectedSize || selectedProduct.sizes[0] || 'UNI'}]
-                    </span>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
 
           </div>
 

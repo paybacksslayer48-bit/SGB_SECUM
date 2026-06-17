@@ -31,8 +31,13 @@ export interface TelegramDraft {
 
 export interface CustomerDetails {
   fullName: string;
+  firstName?: string;
+  lastName?: string;
   phone: string;
-  email: string;
+  email?: string;
+  telegram?: string;
+  region?: string;
+  postalCode?: string;
   city: string;
   deliveryMethod: 'nova_poshta_office' | 'nova_poshta_locker' | 'ukrposhta' | 'self_pickup';
   addressDetails: string; // branch number or physical address

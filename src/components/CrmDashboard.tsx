@@ -10,10 +10,23 @@ const getProductImageUrl = (p: any): string => {
   if (p.telegramImage && (p.telegramImage.startsWith("data:") || p.telegramImage.startsWith("http") || p.telegramImage.startsWith("/"))) {
     return p.telegramImage;
   }
-  // Sum chars of id to map it to one of the 21 real clothes photos in src/goods/ directory
+  const cat = (p.category || "").toLowerCase();
   const sum = (p.id || "").split("").reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
-  const index = (sum % 21) + 1;
-  return `/goods/photo_${index}_2026-06-14_22-08-07.jpg`;
+  let idx = 21;
+  if (cat.includes("bottom") || cat.includes("pant") || cat.includes("jean")) {
+    const pants = [3, 9];
+    idx = pants[sum % pants.length];
+  } else if (cat.includes("accessories") || cat.includes("accessory") || cat.includes("choker") || cat.includes("bag")) {
+    const accs = [5, 8, 21];
+    idx = accs[sum % accs.length];
+  } else if (cat.includes("shoes") || cat.includes("boot") || cat.includes("kick")) {
+    const shoes = [21, 3];
+    idx = shoes[sum % shoes.length];
+  } else {
+    const tops = [4, 6, 7, 8];
+    idx = tops[sum % tops.length];
+  }
+  return `/goods/item_${idx}.jpg`;
 };
 
 interface CrmDashboardProps {
@@ -22,6 +35,7 @@ interface CrmDashboardProps {
   onAddProduct: (newProduct: any) => void;
   onUpdateOrderStatus: (orderId: string, status: Order['status'], ttn?: string) => void;
   onDeleteProduct: (productId: string) => void;
+  onBulkImport?: (newProducts: any[]) => void;
 }
 
 export default function CrmDashboard({
@@ -29,11 +43,168 @@ export default function CrmDashboard({
   products,
   onAddProduct,
   onUpdateOrderStatus,
-  onDeleteProduct
+  onDeleteProduct,
+  onBulkImport
 }: CrmDashboardProps) {
   
   // Tab within CRM
-  const [activeSubTab, setActiveSubTab] = useState<'orders' | 'inventory' | 'customers' | 'telegram' | 'drafts'>('orders');
+  const [activeSubTab, setActiveSubTab] = useState<'orders' | 'inventory' | 'customers' | 'telegram' | 'drafts' | 'bulk_import'>('orders');
+
+  // States for BULK JSON IMPORT
+  const [importJsonProducts, setImportJsonProducts] = useState<any[]>([]);
+  const [uploadedPhotosMap, setUploadedPhotosMap] = useState<{ [filename: string]: string }>({});
+  const [isImporting, setIsImporting] = useState(false);
+  const jsonFileInputRef = useRef<HTMLInputElement>(null);
+  const bulkPhotoImportInputRef = useRef<HTMLInputElement>(null);
+
+  const handleJsonFileSelect = (e: any) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = event.target?.result;
+        if (typeof text === 'string') {
+          const parsed = JSON.parse(text);
+          const rawProducts = Array.isArray(parsed) ? parsed : [parsed];
+          
+          // Map to local products format
+          const formatted = rawProducts.map((p, index) => {
+            const tempId = `temp-import-${Date.now()}-${index}-${Math.random().toString(36).substring(2, 5)}`;
+            // Check if we already have an image uploaded with matching filename
+            const matchedImage = uploadedPhotosMap[p.image_filename || ''] || null;
+            return {
+              tempId,
+              name: p.name || '',
+              description: p.description || '',
+              price: p.price || '',
+              category: p.category || 'top',
+              sizes: p.sizes || ['S', 'M', 'L', 'XL'],
+              tags: p.tags || ['imported'],
+              image_filename: p.image_filename || '',
+              image: matchedImage
+            };
+          });
+          
+          setImportJsonProducts(formatted);
+          triggerToast(`✙ Успішно зчитано ${formatted.length} товарів з JSON!`);
+        }
+      } catch (err) {
+        console.error(err);
+        triggerToast("❌ Помилка: Невірний формат файлу JSON. Перевірте дужки та коми.");
+      }
+    };
+    reader.readAsText(file);
+    if (e.target) e.target.value = "";
+  };
+
+  const handleBulkPhotosSelect = (e: any) => {
+    const files = e.target.files;
+    if (!files) return;
+    
+    const newPhotos: { [filename: string]: string } = {};
+    let loadedCount = 0;
+    const filesArr = Array.from(files) as File[];
+    
+    filesArr.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          newPhotos[file.name] = reader.result;
+          loadedCount++;
+          
+          if (loadedCount === filesArr.length) {
+            // Update the map
+            setUploadedPhotosMap(prev => {
+              const updated = { ...prev, ...newPhotos };
+              
+              // Also update already loaded products' images if filename matches
+              setImportJsonProducts(prevProds => 
+                prevProds.map(p => {
+                  if (p.image_filename && updated[p.image_filename]) {
+                    return { ...p, image: updated[p.image_filename] };
+                  }
+                  return p;
+                })
+              );
+              
+              return updated;
+            });
+            triggerToast(`✙ Завантажено ${filesArr.length} фото для автозв'язку.`);
+          }
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    if (e.target) e.target.value = "";
+  };
+
+  const handleIndividualPhotoSelect = (tempId: string, file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        const b64 = reader.result;
+        setImportJsonProducts(prev => 
+          prev.map(p => p.tempId === tempId ? { ...p, image: b64, image_filename: file.name } : p)
+        );
+        triggerToast(`✙ Додано фото для товару!`);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleBulkImportSubmit = async () => {
+    if (importJsonProducts.length === 0) return;
+    
+    // Check if any product has no image
+    const missingImage = importJsonProducts.find(p => !p.image);
+    if (missingImage) {
+      if (!confirm(`У деяких товарів немає зображення (наприклад, "${missingImage.name}"). Вони будуть імпортовані зі стандартним плейсхолдером. Продовжити?`)) {
+        return;
+      }
+    }
+    
+    setIsImporting(true);
+    try {
+      const res = await fetch("/api/products/import-bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          products: importJsonProducts.map(p => ({
+            name: p.name,
+            description: p.description,
+            price: p.price,
+            category: p.category,
+            sizes: p.sizes,
+            tags: p.tags,
+            image: p.image
+          }))
+        })
+      });
+      
+      if (res.ok) {
+        const data = await res.json();
+        if (onBulkImport) {
+          onBulkImport(data);
+        } else {
+          data.forEach((p: any) => onAddProduct(p));
+        }
+        triggerToast(`✙ Успішно імпортовано ${data.length} нових товарів!`);
+        setImportJsonProducts([]);
+        setUploadedPhotosMap({});
+        setActiveSubTab('inventory');
+      } else {
+        const errData = await res.json();
+        triggerToast(`❌ Помилка імпорту: ${errData.error || "Спроба збію"}`);
+      }
+    } catch (err) {
+      console.error(err);
+      triggerToast("❌ Помилка мережі при завантаженні товарів.");
+    } finally {
+      setIsImporting(false);
+    }
+  };
 
   // Add Product form state
   const [newProdName, setNewProdName] = useState('');
@@ -56,6 +227,82 @@ export default function CrmDashboard({
   // New Telegram States
   const [telegramDrafts, setTelegramDrafts] = useState<TelegramDraft[]>([]);
   const [isEditingDraft, setIsEditingDraft] = useState<TelegramDraft | null>(null);
+  const [sizesInputText, setSizesInputText] = useState("");
+  const [tagsInputText, setTagsInputText] = useState("");
+
+  // States for bulk photo uploads
+  const [bulkQueue, setBulkQueue] = useState<{ id: string; name: string; base64: string; status: 'waiting' | 'processing' | 'success' | 'failed' }[]>([]);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
+  const bulkFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleBulkFileSelect = (e: any) => {
+    const files = e.target.files;
+    if (!files) return;
+    addFilesToBulkQueue(Array.from(files) as File[]);
+    if (e.target) {
+      e.target.value = ""; // reset input so same file can be chosen again
+    }
+  };
+
+  const addFilesToBulkQueue = (files: File[]) => {
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setBulkQueue(prev => [...prev, {
+            id: 'bulk-itm-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+            name: file.name,
+            base64: reader.result,
+            status: 'waiting'
+          }]);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    triggerToast(`✙ Додано ${files.length} файлів до черги пакетного завантаження.`);
+  };
+
+  const handleBulkProcess = async () => {
+    if (bulkQueue.length === 0 || isBulkProcessing) return;
+    setIsBulkProcessing(true);
+    triggerToast(`✙ Починаємо пакетну обробку ШІ для ${bulkQueue.length} завантажених фотографій.`);
+
+    try {
+      // Set all to processing
+      setBulkQueue(prev => prev.map(item => ({ ...item, status: 'processing' })));
+
+      const res = await fetch("/api/upload-bulk-drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          images: bulkQueue.map(item => ({ base64: item.base64, name: item.name }))
+        })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setBulkQueue([]); // clear queue on success
+        triggerToast(`✙ ПАКЕТНА ОБРОБКА ШІ ЗАВЕРШИЛАСЬ УСПІШНО!`);
+        loadTelegramData(); // reload drafts to show them immediately
+      } else {
+        const errData = await res.json();
+        setBulkQueue(prev => prev.map(item => ({ ...item, status: 'failed' })));
+        triggerToast(`❌ Помилка обробки: ${errData.error || "Невідома помилка"}`);
+      }
+    } catch (err) {
+      console.error(err);
+      setBulkQueue(prev => prev.map(item => ({ ...item, status: 'failed' })));
+      triggerToast("❌ Збій пакетної обробки через мережеву помилку.");
+    } finally {
+      setIsBulkProcessing(false);
+    }
+  };
+
+  const startEditingDraft = (draft: TelegramDraft) => {
+    setIsEditingDraft(draft);
+    setSizesInputText((draft.sizes || []).join(', '));
+    setTagsInputText((draft.tags || []).join(', '));
+  };
   const [isScanningGoods, setIsScanningGoods] = useState(false);
 
   const handleScanGoods = async () => {
@@ -68,24 +315,9 @@ export default function CrmDashboard({
       loadTelegramData();
     } catch (err) {
       console.error(err);
-      triggerToast("❌ Помилка сканування папки src/goods");
+      triggerToast("❌ Помилка сканування папки public/goods");
     } finally {
       setIsScanningGoods(false);
-    }
-  };
-
-  const handleTestBot = async () => {
-    try {
-      const res = await fetch("/api/telegram-config/test", { method: "POST" });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        triggerToast("✙ СИГНАЛ 'SOUND CHECK' ВІДПРАВЛЕНО В TELEGRAM!");
-      } else {
-        triggerToast(`❌ Помилка перевірки: ${data.error || "Невідомо"}`);
-      }
-    } catch (err) {
-      console.error(err);
-      triggerToast("❌ Помилка з'єднання при відправці тесту.");
     }
   };
 
@@ -125,7 +357,7 @@ export default function CrmDashboard({
   };
 
   useEffect(() => {
-    if (activeSubTab === 'telegram' || activeSubTab === 'drafts') {
+    if (activeSubTab === 'drafts') {
       loadTelegramData();
       const interval = setInterval(loadTelegramData, 3500);
       return () => clearInterval(interval);
@@ -574,13 +806,14 @@ export default function CrmDashboard({
           КАРТКИ КЛІЄНТІВ
         </button>
         <button
-          onClick={() => setActiveSubTab('telegram')}
+          onClick={() => setActiveSubTab('bulk_import')}
           className={`py-2 px-4 font-mono text-[11px] uppercase tracking-widest border-b-2 transition-all cursor-pointer ${
-            activeSubTab === 'telegram' ? 'border-white text-white font-bold' : 'border-transparent text-zinc-500 hover:text-white'
+            activeSubTab === 'bulk_import' ? 'border-[#10b981] text-emerald-400 font-bold' : 'border-transparent text-zinc-500 hover:text-white'
           }`}
         >
-          СИНХРОНІЗАЦІЯ TG_BOT
+          ✙ ПАКЕТНИЙ ІМПОРТ
         </button>
+
       </div>
 
       {/* CRM MAIN PANELS */}
@@ -619,7 +852,17 @@ export default function CrmDashboard({
                           <span className="text-[9px] text-zinc-500">{order.date}</span>
                         </td>
                         <td className="py-3 pr-2">
-                          <div className="text-white font-bold">{order.customer.fullName}</div>
+                          <div className="text-white font-bold flex items-center gap-1.5 flex-wrap">
+                            <span>{order.customer.fullName}</span>
+                            {order.customer.telegram && (
+                              <span className="text-[9px] text-sky-400 bg-sky-400/5 px-1 py-0.5 border border-sky-400/20 font-mono">
+                                {order.customer.telegram.startsWith('@') ? order.customer.telegram : `@${order.customer.telegram}`}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[9px] text-zinc-400 font-mono mt-0.5">
+                            {order.customer.phone}
+                          </div>
                           <div className="text-[9px] text-zinc-400 font-medium">
                             {order.items.map(it => `${it.productName} [${it.size}] x${it.quantity}`).join(', ')}
                           </div>
@@ -965,7 +1208,14 @@ export default function CrmDashboard({
                     <div key={phone} className="border border-[#333333] bg-black p-4 font-mono text-[10.5px] space-y-2">
                       <div className="flex justify-between items-start border-b border-[#333333] pb-2">
                         <div>
-                          <h4 className="text-white font-bold text-xs">{firstOrder.customer.fullName}</h4>
+                          <h4 className="text-white font-bold text-xs flex items-center gap-1.5 flex-wrap">
+                            <span>{firstOrder.customer.fullName}</span>
+                            {firstOrder.customer.telegram && (
+                              <span className="text-[8px] text-sky-400 bg-sky-400/5 px-1 py-0.5 border border-sky-400/25">
+                                {firstOrder.customer.telegram.startsWith('@') ? firstOrder.customer.telegram : `@${firstOrder.customer.telegram}`}
+                              </span>
+                            )}
+                          </h4>
                           <span className="text-[9px] text-zinc-500 font-bold">{phone} / {firstOrder.customer.email}</span>
                         </div>
                         <span className="text-zinc-200 font-bold bg-[#050505] px-1.5 py-0.5 border border-[#333333]">
@@ -999,6 +1249,314 @@ export default function CrmDashboard({
           </div>
         )}
 
+        {/* SUBTAB: Bulk Import via JSON and Photos */}
+        {activeSubTab === 'bulk_import' && (
+          <div className="space-y-6 font-mono tracking-tight pb-16">
+            
+            {/* Header Block */}
+            <div className="border-b border-[#222222] pb-5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+              <div>
+                <h3 className="text-sm font-mono font-bold tracking-widest text-[#10b981] uppercase flex items-center gap-2">
+                  <Database size={15} className="animate-pulse" />
+                  ПАКЕТНИЙ ІМПОРТ ТОВАРІВ // BULK DATA & PHOTO INTERLACE
+                </h3>
+                <p className="text-[10px] text-zinc-500 mt-1 uppercase font-semibold leading-normal">
+                  Завантажуйте заздалегідь підготовлений JSON-файл із метаданими товарів разом із купою відповідних фотографій. Система автоматично зв'яже їх за іменами файлів та підготує картки до публікації!
+                </p>
+              </div>
+            </div>
+
+            {/* AI Prompt Generator Card / Help Box */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-12 bg-[#0b0b0b] border border-[#222222] p-5 space-y-4">
+                <div className="flex justify-between items-center border-b border-[#222222] pb-2">
+                  <span className="text-[11px] font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
+                    🤖 ПРОМПТ ДЛЯ ШІ // AI METADATA HARVESTER
+                  </span>
+                  <button
+                    onClick={() => {
+                      const promptText = `Ти — професійний контент-менеджер модного альтернативного бренду (gothic, y2k, street goth).
+Проаналізуй завантажені фотографії одягу. Для кожної фотографії створи одну запис у JSON масиві. Нам потрібна максимальна конкретика, лаконічність і точність у стилях та характеристиках.
+Описи мають бути лаконічними (до 8-10 слів), наприклад: "Буткат джинси темно-сині з готичним візерунком" або "Об'ємний лонгслів чорного кольору з принтом черепа".
+
+Поверни ПРАВИЛЬНИЙ JSON МАСИВ БЕЗ зайвого тексту за такою схемою:
+[
+  {
+    "name": "Коротка назва товару",
+    "description": "Конкретний, лаконічний опис (наприклад: буткат джинси темно сині з узором)",
+    "price": 2400,
+    "category": "outerwear" або "top" або "bottom" або "shoes" або "accessories",
+    "sizes": ["S", "M", "L", "XL"],
+    "tags": ["gothic", "alt", "grunge"],
+    "image_filename": "Впиши точне оригінальне ім'я завантаженого файлу з розширенням (наприклад: photo1.jpg)"
+  }
+]`;
+                      navigator.clipboard.writeText(promptText);
+                      triggerToast("✙ Промпт скопійовано! Тепер можете вставити його у ChatGPT/Gemini разом із фотографіями.");
+                    }}
+                    className="text-[9px] font-bold bg-white text-black px-2 py-1 uppercase tracking-widest hover:bg-emerald-500 hover:text-black transition-all cursor-pointer"
+                  >
+                    Скопіювати промпт
+                  </button>
+                </div>
+                <p className="text-[10px] text-zinc-400 leading-relaxed uppercase">
+                  Киньте купу фотографій свого одягу в улюблену нейромережу (Gemini, Copilot, ChatGPT) разом із цим промптом. Вона проаналізує їх і видасть готовий JSON-файл, який ви завантажите сюди разом із тими ж фотографіями:
+                </p>
+                <div className="bg-[#050505] p-3 border border-[#222222] rounded max-h-48 overflow-y-auto font-mono text-[9px] text-emerald-500/80 leading-normal select-all">
+                  {`Ти — професійний контент-менеджер модного альтернативного бренду (gothic, y2k, street goth).
+Проаналізуй завантажені фотографії одягу. Для кожної фотографії створи одну запис у JSON масиві. Нам потрібна максимальна конкретика, лаконічність і точність у стилях та характеристиках.
+Описи мають бути лаконічними (до 8-10 слів), наприклад: "Буткат джинси темно-сині з готичним візерунком" або "Об'ємний лонгслів чорного кольору з принтом черепа".
+
+Поверни ПРАВИЛЬНИЙ JSON МАСИВ БЕЗ зайвого тексту за такою схемою:
+[`}
+                  <span className="text-zinc-500">{`\n  {\n    "name": "Butcut Jeans with Pattern",\n    "description": "буткат джинси темно сині з узором",\n    "price": 2400,\n    "category": "bottom",\n    "sizes": ["S", "M", "L"],\n    "tags": ["gothic", "alt"],\n    "image_filename": "photo_jean.jpg"\n  }\n`}</span>
+                  {`]`}
+                </div>
+              </div>
+
+              <div className="lg:col-span-12 grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+                {/* JSON Upload Drag-and-Drop / Button */}
+                <div className="border border-dashed border-[#333333] bg-[#070707] p-6 text-center space-y-3 flex flex-col items-center justify-center">
+                  <Database size={24} className="text-[#10b981]" />
+                  <div>
+                    <span className="text-[11px] font-bold text-white uppercase block">1. КРОК: ЗАВАНТАЖИТИ JSON ФАЙЛ</span>
+                    <span className="text-[9px] text-zinc-500 uppercase block mt-1">Опис товару та назви файлів знімків</span>
+                  </div>
+                  <input
+                    type="file"
+                    accept=".json"
+                    ref={jsonFileInputRef}
+                    onChange={handleJsonFileSelect}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => jsonFileInputRef.current?.click()}
+                    className="bg-zinc-900 hover:bg-zinc-800 text-white border border-zinc-700 py-1.5 px-4 text-[9px] uppercase font-bold tracking-wider cursor-pointer font-mono"
+                  >
+                    Обрати JSON файл
+                  </button>
+                  {importJsonProducts.length > 0 && (
+                    <div className="text-[9px] text-[#10b981] font-bold bg-[#10b981]/5 border border-[#10b981]/20 px-2 py-1 uppercase animate-pulse">
+                      ▲ Зчитано товарів: {importJsonProducts.length} од.
+                    </div>
+                  )}
+                </div>
+
+                {/* Bulk Photos Upload Drag-and-Drop / Button */}
+                <div className="border border-dashed border-[#333333] bg-[#070707] p-6 text-center space-y-3 flex flex-col items-center justify-center">
+                  <Upload size={24} className="text-[#10b981]" />
+                  <div>
+                    <span className="text-[11px] font-bold text-white uppercase block">2. КРОК: ЗАВАНТАЖИТИ ВСІ ФОТОГРАФІЇ</span>
+                    <span className="text-[9px] text-zinc-500 uppercase block mt-1">Оберіть відразу купу файлів для автозв'язку</span>
+                  </div>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    ref={bulkPhotoImportInputRef}
+                    onChange={handleBulkPhotosSelect}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => bulkPhotoImportInputRef.current?.click()}
+                    className="bg-zinc-900 hover:bg-zinc-800 text-white border border-zinc-700 py-1.5 px-4 text-[9px] uppercase font-bold tracking-wider cursor-pointer font-mono"
+                  >
+                    Завантажити фотографії ({Object.keys(uploadedPhotosMap).length} шт.)
+                  </button>
+                  {Object.keys(uploadedPhotosMap).length > 0 && (
+                    <div className="text-[9px] text-[#10b981] font-bold bg-[#10b981]/5 border border-[#10b981]/20 px-2 py-1 uppercase">
+                      ▲ Кешовано у пам'яті: {Object.keys(uploadedPhotosMap).length} фото
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* PREVIEW CONTAINER */}
+            {importJsonProducts.length > 0 && (
+              <div className="space-y-4 border-t border-[#222222] pt-6">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                  <h4 className="text-xs font-bold text-white tracking-widest uppercase flex items-center gap-2">
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                    ПЕРЕДОГЛЯД ПАКЕТНОГО КАТАЛОГУ ДЛЯ ОПУБЛІКУВАННЯ ({importJsonProducts.length} ТОП-ЗАПИСІВ)
+                  </h4>
+                  <div className="flex gap-2 w-full sm:w-auto justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (confirm("Очистити поточний пакетний імпорт?")) {
+                          setImportJsonProducts([]);
+                          setUploadedPhotosMap({});
+                        }
+                      }}
+                      className="text-[9px] font-bold border border-zinc-800 hover:border-red-500 text-zinc-500 hover:text-red-500 px-3 py-1.5 uppercase transition-colors cursor-pointer"
+                    >
+                      Очистити все
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isImporting}
+                      onClick={handleBulkImportSubmit}
+                      className="text-[9px] font-bold bg-[#10b981] hover:bg-emerald-400 text-black px-4 py-1.5 uppercase tracking-wider transition-colors font-mono cursor-pointer flex items-center gap-1.5"
+                    >
+                      {isImporting ? "ІМПОРТУВАННЯ..." : "ОПУБЛІКУВАТИ ВСІ ТОВАРИ"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {importJsonProducts.map((p, index) => (
+                    <div key={p.tempId} className="bg-black border border-[#222222] p-4 text-[10.5px] font-mono grid grid-cols-12 gap-4 relative hover:border-zinc-700 transition-all">
+                      
+                      {/* Left: Info editing / viewing */}
+                      <div className="col-span-8 space-y-2">
+                        <div className="flex gap-2 items-center">
+                          <span className="text-[9px] font-bold text-zinc-500 bg-zinc-900 border border-zinc-800 px-1.5 py-0.5">
+                            #{index + 1}
+                          </span>
+                          <span className="text-[8px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 uppercase tracking-widest font-black">
+                            {p.category}
+                          </span>
+                        </div>
+
+                        <div>
+                          <label className="text-[8px] text-zinc-500 block uppercase font-bold">Назва товару</label>
+                          <input
+                            type="text"
+                            value={p.name}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setImportJsonProducts(prev => prev.map(item => item.tempId === p.tempId ? { ...item, name: val } : item));
+                            }}
+                            className="bg-[#050505] text-white border border-[#222222] px-2 py-1 w-full text-[10.5px] focus:border-zinc-500 outline-none"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[8px] text-zinc-500 block uppercase font-bold">Ціна (UAH)</label>
+                            <input
+                              type="number"
+                              value={p.price}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setImportJsonProducts(prev => prev.map(item => item.tempId === p.tempId ? { ...item, price: val } : item));
+                              }}
+                              className="bg-[#050505] text-white border border-[#222222] px-2 py-1 w-full text-[10.5px] focus:border-zinc-500 outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[8px] text-zinc-500 block uppercase font-bold">Цільовий Файл фото</label>
+                            <span className="text-[9.5px] text-zinc-400 block py-1 font-mono truncate" title={p.image_filename}>
+                              {p.image_filename || "⚠️ Не вказано"}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="text-[8px] text-zinc-500 block uppercase font-bold">Короткий опис або Деталі</label>
+                          <input
+                            type="text"
+                            value={p.description}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setImportJsonProducts(prev => prev.map(item => item.tempId === p.tempId ? { ...item, description: val } : item));
+                            }}
+                            className="bg-[#050505] text-white border border-[#222222] px-2 py-1 w-full text-[10px] focus:border-zinc-500 outline-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {p.sizes && p.sizes.map((s: string) => (
+                            <span key={s} className="bg-zinc-900 border border-zinc-800 text-zinc-300 px-1 py-0.5 text-[8.5px] uppercase font-bold">
+                              {s}
+                            </span>
+                          ))}
+                          {p.tags && p.tags.map((t: string) => (
+                            <span key={t} className="bg-zinc-900/40 border border-zinc-900 text-zinc-500 px-1 py-0.5 text-[8.5px] uppercase font-bold">
+                              #{t}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Right: Picture handler */}
+                      <div className="col-span-4 flex flex-col justify-between items-center border border-[#222222] bg-[#070707] p-2 relative h-full min-h-[145px]">
+                        {p.image ? (
+                          <div className="w-full flex flex-col items-center gap-1">
+                            <img
+                              src={p.image}
+                              alt="Matched"
+                              className="max-h-24 max-w-full object-contain rounded border border-zinc-900"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="text-[7.5px] text-emerald-400 bg-emerald-500/5 px-1 py-0.5 border border-emerald-500/25 uppercase font-bold text-center block max-w-full truncate">
+                              ✦ ЗВ'ЯЗАНО
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center text-center text-zinc-650 gap-1 min-h-[96px]">
+                            <span className="text-[8px] uppercase font-bold leading-tight block">⚠ НЕ ЗВ'ЯЗАНО</span>
+                            <span className="text-[7px] text-zinc-500 uppercase leading-snug">Файл {p.image_filename || "порожній"} не знайдено</span>
+                          </div>
+                        )}
+
+                        <div className="w-full pt-2">
+                          <label className="block text-center text-[8px] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-800 py-1 cursor-pointer uppercase font-bold transition-all w-full">
+                            {p.image ? "Замінити фото" : "Додати фото"}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) {
+                                  handleIndividualPhotoSelect(p.tempId, file);
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Delete action button */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImportJsonProducts(prev => prev.filter(item => item.tempId !== p.tempId));
+                        }}
+                        className="absolute top-2 right-2 text-zinc-500 hover:text-red-500 transition-colors uppercase font-mono font-bold text-[8.5px] cursor-pointer"
+                        title="Видалити запис із пакету"
+                      >
+                        [ВИДАЛИТИ]
+                      </button>
+
+                    </div>
+                  ))}
+                </div>
+
+                {/* Submitting block at the end */}
+                <div className="border border-zinc-900 bg-[#090909] p-4 flex flex-col md:flex-row justify-between items-center gap-4">
+                  <div className="text-[10px] text-zinc-400 uppercase leading-relaxed">
+                    Якщо всі товарні картки виглядають чудово, і кожна з них має правильне фото, натисніть кнопку "Опублікувати всі товари", щоб завантажити їх у базу даних вашого онлайн-бутіка.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isImporting}
+                    onClick={handleBulkImportSubmit}
+                    className="w-full md:w-auto bg-[#10b981] hover:bg-emerald-400 text-black px-6 py-3 font-mono font-bold uppercase tracking-widest text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {isImporting ? "ЗБЕРЕЖЕННЯ..." : "ОПУБЛІКУВАТИ ВСІ ТОВАРИ"}
+                  </button>
+                </div>
+
+              </div>
+            )}
+          </div>
+        )}
+
         {/* SUBTAB: Dedicated Drafts workspace */}
         {activeSubTab === 'drafts' && (
           <div className="space-y-6 font-mono tracking-tight pb-16">
@@ -1011,7 +1569,7 @@ export default function CrmDashboard({
                   ЧЕРНЕТКИ САКРАЛЬНОГО ОДЯГУ // CONCEPT DRAFTS
                 </h3>
                 <p className="text-[10px] text-zinc-500 mt-1 uppercase font-semibold leading-normal">
-                  Чернетки створюються автоматично за допомогою ШІ при розміщенні файлів у папці <span className="text-zinc-300">src/goods</span> або через ТГ-бот. Відредагуйте та опублікуйте в один клік!
+                  Чернетки створюються автоматично за допомогою ШІ при розміщенні файлів у папці <span className="text-zinc-300">public/goods</span> або через ТГ-бот. Відредагуйте та опублікуйте в один клік!
                 </p>
               </div>
               
@@ -1026,7 +1584,7 @@ export default function CrmDashboard({
                       : "bg-[#8a0303] text-red-50 hover:bg-neutral-200 hover:text-black border-[#8a0303] hover:border-white font-extrabold cursor-pointer"
                   }`}
                 >
-                  {isScanningGoods ? "✦ ШІ ПОРТ АКТИВНИЙ..." : "✙ Обробити розсип src/goods // SCAN GOODS"}
+                  {isScanningGoods ? "✦ ШІ ПОРТ АКТИВНИЙ..." : "✙ Обробити розсип public/goods // SCAN GOODS"}
                 </button>
                 
                 <button 
@@ -1039,13 +1597,152 @@ export default function CrmDashboard({
               </div>
             </div>
 
+            {/* Multi-Photo Bulk Upload Zone (Direct Web Import) */}
+            <div className="border border-zinc-850 p-5 bg-[#030303] space-y-4">
+              <div className="flex justify-between items-center pb-2 border-b border-zinc-900">
+                <div>
+                  <h4 className="text-xs font-bold text-white uppercase tracking-wider">
+                    ✙ ПАКЕТНЕ ЗАВАНТАЖЕННЯ ТА ШІ-ОБРОБКА ФОТОГРАФІЙ // BATCH UPLOAD
+                  </h4>
+                  <p className="text-[9px] text-zinc-500 uppercase mt-0.5">
+                    Завантажте декілька фотографій одразу — наш ШІ Gemini паралельно розпізнає та опише українською мовою кожен виріб!
+                  </p>
+                </div>
+                <span className="text-[8px] bg-red-950/25 border border-red-900/40 text-red-500 px-2 py-0.5 font-bold uppercase tracking-wider">
+                  BULK UPLOAD PORT
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono">
+                {/* Drag-n-drop Dropzone */}
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e: any) => {
+                    e.preventDefault();
+                    if (isBulkProcessing) return;
+                    const items = e.dataTransfer?.files;
+                    if (items) {
+                      const files = Array.from(items).filter((f: any) => f.type && f.type.startsWith('image/')) as File[];
+                      if (files.length > 0) addFilesToBulkQueue(files);
+                    }
+                  }}
+                  onClick={() => !isBulkProcessing && bulkFileInputRef.current?.click()}
+                  className={`md:col-span-1 border border-dashed text-center p-6 flex flex-col items-center justify-center space-y-2 cursor-pointer transition-all ${
+                    isBulkProcessing 
+                      ? 'border-zinc-800 bg-zinc-950 opacity-50 cursor-not-allowed' 
+                      : 'border-zinc-750 hover:border-zinc-500 bg-black min-h-36'
+                  }`}
+                >
+                  <Upload size={18} className="text-zinc-500" />
+                  <div className="text-[10px] text-zinc-300 font-bold uppercase tracking-wide">
+                    Оберіть або перетягніть купу фоток
+                  </div>
+                  <p className="text-[8px] text-zinc-650 uppercase">
+                    ПІДТРИМКА .JPG, .PNG, .WEBP
+                  </p>
+                  <input
+                    type="file"
+                    ref={bulkFileInputRef}
+                    onChange={handleBulkFileSelect}
+                    multiple
+                    accept="image/*"
+                    className="hidden"
+                    disabled={isBulkProcessing}
+                  />
+                </div>
+
+                {/* Queue Display Zone */}
+                <div className="md:col-span-2 border border-zinc-900 bg-black p-3 min-h-[100px] flex flex-col justify-between">
+                  {bulkQueue.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-center py-6">
+                      <span className="text-[9px] text-zinc-600 uppercase tracking-widest">
+                        Черга завантаження порожня — додайте фотографії зліва
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-[9.5px] font-bold text-zinc-400 uppercase">
+                          ФОТО ДО ОБРОБКИ ({bulkQueue.length}):
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBulkProcessing}
+                          onClick={() => setBulkQueue([])}
+                          className="text-[8px] border border-zinc-800 text-zinc-500 hover:text-white px-2 py-0.5 uppercase disabled:opacity-30 cursor-pointer"
+                        >
+                          Очистити все
+                        </button>
+                      </div>
+
+                      {/* Flex grid of images previews */}
+                      <div className="flex flex-wrap gap-2 max-h-[140px] overflow-y-auto p-1.5 border border-zinc-950 bg-[#020202]">
+                        {bulkQueue.map((item) => (
+                          <div key={item.id} className="w-12 h-12 bg-black border border-zinc-850 relative group flex-shrink-0">
+                            <img
+                              src={item.base64}
+                              alt="Queue thumb"
+                              className="w-full h-full object-cover opacity-80"
+                            />
+                            {item.status === 'processing' && (
+                              <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
+                                <RefreshCw size={11} className="animate-spin text-zinc-400" />
+                              </div>
+                            )}
+                            {item.status === 'success' && (
+                              <div className="absolute inset-0 bg-green-950/85 flex items-center justify-center text-[10px] text-green-400 font-bold">
+                                ✓
+                              </div>
+                            )}
+                            {item.status === 'failed' && (
+                              <div className="absolute inset-0 bg-red-950/85 flex items-center justify-center text-[10px] text-red-500 font-bold">
+                                ✗
+                              </div>
+                            )}
+                            {item.status === 'waiting' && !isBulkProcessing && (
+                              <button
+                                type="button"
+                                onClick={() => setBulkQueue(prev => prev.filter(q => q.id !== item.id))}
+                                className="absolute -top-1 -right-1 bg-black text-red-500 border border-zinc-800 rounded-full w-4 h-4 flex items-center justify-center text-[8px] font-bold hover:bg-[#8a0303] cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleBulkProcess}
+                        disabled={isBulkProcessing}
+                        className="w-full bg-[#8a0303] hover:bg-[#a10505] text-white py-2 px-4 text-[10px] font-bold uppercase tracking-widest flex items-center justify-center gap-2 border border-red-900 transition-colors disabled:opacity-45 cursor-pointer"
+                      >
+                        {isBulkProcessing ? (
+                          <>
+                            <RefreshCw size={12} className="animate-spin text-white" />
+                            ШІ АВТОМАТИЧНО РОЗПІЗНАЄ ТА СТВОРЮЄ ТОВАРИ...
+                          </>
+                        ) : (
+                          <>
+                            <Database size={11} className="text-zinc-200" />
+                            ЗАПУСТИТИ ШІ ОБРОБКУ [ {bulkQueue.length} ФОТО ] // BATCH ENGINE
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* List of drafts */}
             {telegramDrafts.length === 0 ? (
               <div className="py-16 text-center border-2 border-dashed border-zinc-900 bg-[#020202] space-y-4 max-w-3xl mx-auto rounded-sm">
                 <span className="text-[24px] block text-[#8a0303]">✙</span>
                 <p className="text-[11px] text-zinc-400 uppercase tracking-widest max-w-md mx-auto leading-relaxed font-bold">
                   Чернеток не виявлено в системі.<br />
-                  <span className="text-zinc-650 block text-[9.5px] mt-1">Додайте нові фотографії (напр. .jpg, .png) у каталог <strong className="text-zinc-500 font-bold">src/goods/</strong> і завершіть сканування через червону кнопку вгорі.</span>
+                  <span className="text-zinc-650 block text-[9.5px] mt-1">Додайте нові фотографії (напр. .jpg, .png) у каталог <strong className="text-zinc-500 font-bold">public/goods/</strong> і завершіть сканування через червону кнопку вгорі.</span>
                 </p>
               </div>
             ) : (
@@ -1096,7 +1793,7 @@ export default function CrmDashboard({
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => setIsEditingDraft(draft)}
+                          onClick={() => startEditingDraft(draft)}
                           className="bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white py-1 px-2.5 text-[9px] uppercase transition-all tracking-wider font-bold cursor-pointer"
                         >
                           Редагувати
@@ -1118,7 +1815,8 @@ export default function CrmDashboard({
         )}
 
         {/* SUBTAB: Telegram Integration parameters */}
-        {activeSubTab === 'telegram' && (
+        {activeSubTab === 'telegram' && null}
+        {false && (
           <div className="space-y-10 font-mono tracking-tight pb-16">
             
             {/* Main Header plaque */}
@@ -1213,19 +1911,6 @@ export default function CrmDashboard({
                       * Бот самостійно буде зчитувати фотографії одягу, відправляти їх на Gemini ШІ та створювати чернетки в кабінеті реального часу.
                     </p>
                     
-                    <div className="pt-3 border-t border-zinc-950 flex flex-col sm:flex-row justify-between items-center gap-3">
-                      <div className="flex flex-col gap-1 items-start text-[8.5px] text-zinc-400">
-                        <span className="font-bold text-[#8a0303]">ПЕРЕВІРКА ПІДКЛЮЧЕННЯ:</span>
-                        <span>* Для перевірки спочатку обов'язково напишіть <b>/start</b> боту у Telegram!</span>
-                      </div>
-                      <button
-                        onClick={handleTestBot}
-                        className="bg-zinc-900 border border-[#8a0303] text-[#8a0303] hover:bg-[#8a0303] hover:text-white px-4 py-2 text-[9.5px] uppercase font-mono font-bold transition-all tracking-widest cursor-pointer whitespace-nowrap"
-                      >
-                        ⚡ СИГНАЛ ПЕРЕВІРКИ (SOUND CHECK)
-                      </button>
-                    </div>
-
                     <div className="pt-3 border-t border-zinc-950 flex justify-end">
                       <button
                         onClick={handleResetTgConfig}
@@ -1254,7 +1939,7 @@ export default function CrmDashboard({
                             : "bg-red-950 text-red-100 hover:bg-neutral-200 hover:text-black border-red-900 hover:border-white font-extrabold cursor-pointer"
                         }`}
                       >
-                        {isScanningGoods ? "Обробка ШІ..." : "✙ Обробити розсип src/goods // BATCH SCAN"}
+                        {isScanningGoods ? "Обробка ШІ..." : "✙ Обробити розсип public/goods // BATCH SCAN"}
                       </button>
                       <button 
                         onClick={loadTelegramData}
@@ -1324,7 +2009,7 @@ export default function CrmDashboard({
                             
                             <div className="flex gap-2">
                               <button
-                                onClick={() => setIsEditingDraft(draft)}
+                                onClick={() => startEditingDraft(draft)}
                                 className="flex-1 bg-zinc-900 border border-zinc-800 hover:border-zinc-500 text-zinc-400 hover:text-white py-1 px-2.5 text-[9px] uppercase transition-all tracking-widest text-center"
                               >
                                 Редагувати
@@ -1562,134 +2247,145 @@ export default function CrmDashboard({
             </div>
 
             {/* EDITING DRAFT DIALOG DIALOG OVERLAY (PORTAL TYPE BLOCK) */}
-            <AnimatePresence>
-              {isEditingDraft && (
-                <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-55 flex items-center justify-center p-4">
-                  <motion.div 
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.95 }}
-                    className="bg-[#0c0c0d] border border-zinc-900 max-w-lg w-full p-6 space-y-6 relative rounded-sm font-mono"
-                  >
-                    
-                    <button
-                      onClick={() => setIsEditingDraft(null)}
-                      className="absolute top-4 right-4 text-zinc-500 hover:text-white cursor-pointer"
-                    >
-                      <X size={15} />
-                    </button>
-
-                    <div className="border-b border-zinc-900 pb-2.5">
-                      <h4 className="text-xs font-bold text-white uppercase tracking-widest flex items-center gap-1.5">
-                        <Edit size={12} className="text-zinc-400" />
-                        Редагування чернетки одягу
-                      </h4>
-                      <p className="text-[8px] text-zinc-500 uppercase font-semibold">Модифікуйте параметри розпізнаної моделі перед публкікацією</p>
-                    </div>
-
-                    <div className="space-y-4">
-                      
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Назва товару:</label>
-                          <input 
-                            type="text"
-                            value={isEditingDraft.name}
-                            onChange={(e) => setIsEditingDraft({ ...isEditingDraft, name: e.target.value })}
-                            className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-2 focus:outline-none focus:border-zinc-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Ціна (UAH):</label>
-                          <input 
-                            type="number"
-                            value={isEditingDraft.price}
-                            onChange={(e) => setIsEditingDraft({ ...isEditingDraft, price: Number(e.target.value) })}
-                            className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-2 focus:outline-none focus:border-zinc-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Опис виробу для каталогу:</label>
-                        <textarea 
-                          value={isEditingDraft.description}
-                          onChange={(e) => setIsEditingDraft({ ...isEditingDraft, description: e.target.value })}
-                          rows={4}
-                          className="w-full bg-zinc-950 border border-zinc-900 text-zinc-100 font-sans text-xs p-2.5 focus:outline-none focus:border-zinc-500 leading-relaxed rounded-sm"
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Категорія:</label>
-                          <select
-                            value={isEditingDraft.category}
-                            onChange={(e: any) => setIsEditingDraft({ ...isEditingDraft, category: e.target.value })}
-                            className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-1.5 focus:outline-none focus:border-zinc-500"
-                          >
-                            <option value="outerwear">Outerwear (🧥 Одяг)</option>
-                            <option value="top">Top (👕 Верх)</option>
-                            <option value="bottom">Bottom (👖 Низ)</option>
-                            <option value="shoes">Shoes (🥾 Взуття)</option>
-                            <option value="accessories">Accessories (🕶 Аксесуари)</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Доступні розміри (через кому):</label>
-                          <input 
-                            type="text"
-                            value={isEditingDraft.sizes.join(', ')}
-                            onChange={(e) => setIsEditingDraft({ 
-                              ...isEditingDraft, 
-                              sizes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) 
-                            })}
-                            placeholder="e.g. S, M, L, XL"
-                            className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-2 focus:outline-none"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Теги стилю (через кому):</label>
-                        <input 
-                          type="text"
-                          value={isEditingDraft.tags.join(', ')}
-                          onChange={(e) => setIsEditingDraft({ 
-                            ...isEditingDraft, 
-                            tags: e.target.value.split(',').map((t) => t.trim()).filter(Boolean) 
-                          })}
-                          placeholder="e.g. goth, alternative, avant-garde"
-                          className="w-full bg-zinc-950 border border-zinc-900 text-zinc-300 font-mono text-xs p-2 focus:outline-none"
-                        />
-                      </div>
-
-                    </div>
-
-                    <div className="flex gap-3 pt-2">
-                      <button
-                        onClick={() => handlePublishDraft(isEditingDraft.id, isEditingDraft)}
-                        className="flex-1 bg-white hover:bg-zinc-200 text-black py-2.5 text-[10px] font-bold uppercase tracking-wider text-center cursor-pointer"
-                      >
-                        ✙ ОПУБЛІКУВАТИ НА САЙТ ПОТОЧНИЙ СТИЛЬ ✙
-                      </button>
-                      <button
-                        onClick={() => setIsEditingDraft(null)}
-                        className="bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border border-zinc-800 px-4 py-2.5 text-[9px] font-bold uppercase tracking-widest cursor-pointer"
-                      >
-                        Скасувати
-                      </button>
-                    </div>
-
-                  </motion.div>
-                </div>
-              )}
-            </AnimatePresence>
-
+            {/* Modal was moved globally below to prevent tab masking */}
           </div>
         )}
+
+        {/* GLOBAL EDITING DRAFT DIALOG DIALOG OVERLAY */}
+        <AnimatePresence>
+          {isEditingDraft && (
+            <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
+              <motion.div 
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="bg-[#0c0c0d] border border-zinc-900 max-w-lg w-full p-6 space-y-6 relative rounded-sm font-mono"
+              >
+                
+                <button
+                  type="button"
+                  onClick={() => setIsEditingDraft(null)}
+                  className="absolute top-4 right-4 text-zinc-500 hover:text-white cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+
+                <div className="border-b border-zinc-900 pb-2.5">
+                  <h4 className="text-xs font-bold text-white uppercase tracking-widest flex items-center gap-1.5">
+                    <Edit size={12} className="text-zinc-400" />
+                    Редагування чернетки одягу
+                  </h4>
+                  <p className="text-[8px] text-zinc-500 uppercase font-semibold">Модифікуйте параметри розпізнаної моделі перед публікацією</p>
+                </div>
+
+                <div className="space-y-4">
+                  
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Назва товару:</label>
+                      <input 
+                        type="text"
+                        value={isEditingDraft.name}
+                        onChange={(e) => setIsEditingDraft({ ...isEditingDraft, name: e.target.value })}
+                        className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-2 focus:outline-none focus:border-zinc-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Ціна (UAH):</label>
+                      <input 
+                        type="number"
+                        value={isEditingDraft.price}
+                        onChange={(e) => setIsEditingDraft({ ...isEditingDraft, price: Number(e.target.value) })}
+                        className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-2 focus:outline-none focus:border-zinc-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Опис виробу для каталогу:</label>
+                    <textarea 
+                      value={isEditingDraft.description}
+                      onChange={(e) => setIsEditingDraft({ ...isEditingDraft, description: e.target.value })}
+                      rows={4}
+                      className="w-full bg-zinc-950 border border-zinc-900 text-zinc-100 font-sans text-xs p-2.5 focus:outline-none focus:border-zinc-500 leading-relaxed rounded-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Категорія:</label>
+                      <select
+                        value={isEditingDraft.category}
+                        onChange={(e: any) => setIsEditingDraft({ ...isEditingDraft, category: e.target.value })}
+                        className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-1.5 focus:outline-none focus:border-zinc-500"
+                      >
+                        <option value="outerwear">Outerwear (🧥 Одяг)</option>
+                        <option value="top">Top (👕 Верх)</option>
+                        <option value="bottom">Bottom (👖 Низ)</option>
+                        <option value="shoes">Shoes (🥾 Взуття)</option>
+                        <option value="accessories">Accessories (🕶 Аксесуари)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Доступні розміри (через кому):</label>
+                      <input 
+                        type="text"
+                        value={sizesInputText}
+                        onChange={(e) => {
+                          setSizesInputText(e.target.value);
+                          setIsEditingDraft({ 
+                            ...isEditingDraft, 
+                            sizes: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) 
+                          });
+                        }}
+                        placeholder="e.g. S, M, L, XL"
+                        className="w-full bg-zinc-950 border border-zinc-900 text-white font-mono text-xs p-2 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] text-zinc-400 block mb-1 uppercase font-extrabold">Теги стилю (через кому):</label>
+                    <input 
+                      type="text"
+                      value={tagsInputText}
+                      onChange={(e) => {
+                        setTagsInputText(e.target.value);
+                        setIsEditingDraft({ 
+                          ...isEditingDraft, 
+                          tags: e.target.value.split(',').map((t) => t.trim()).filter(Boolean) 
+                        });
+                      }}
+                      placeholder="e.g. goth, alternative, avant-garde"
+                      className="w-full bg-zinc-950 border border-zinc-900 text-zinc-300 font-mono text-xs p-2 focus:outline-none"
+                    />
+                  </div>
+
+                </div>
+
+                <div className="flex gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePublishDraft(isEditingDraft.id, isEditingDraft)}
+                    className="flex-1 bg-white hover:bg-zinc-200 text-black py-2.5 text-[10px] font-bold uppercase tracking-wider text-center cursor-pointer"
+                  >
+                    ✙ ОПУБЛІКУВАТИ НА САЙТ ПОТОЧНИЙ СТИЛЬ ✙
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingDraft(null)}
+                    className="bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border border-zinc-800 px-4 py-2.5 text-[9px] font-bold uppercase tracking-widest cursor-pointer"
+                  >
+                    Скасувати
+                  </button>
+                </div>
+
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
 
       </div>
 
